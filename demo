@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+base="${FRESHPROOF_URL:-http://localhost:8080}"
+id="${1:-list}"
+if [[ "$id" == list ]]; then
+  curl --fail-with-body --silent --show-error "$base/demo/scenarios"
+elif [[ "$id" == incident-check ]]; then
+  curl --fail-with-body --silent --show-error -X POST "$base/demo/incident-check"
+else
+  curl --fail-with-body --silent --show-error -X POST "$base/demo/scenarios/$id"
+fi

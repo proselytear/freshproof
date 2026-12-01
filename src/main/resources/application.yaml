@@ -1,0 +1,64 @@
+spring:
+  profiles:
+    default: demo
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:55432/freshproof}
+    username: freshproof
+    password: freshproof_local
+  data:
+    redis:
+      host: localhost
+      port: ${REDIS_PORT:56379}
+      connect-timeout: 200ms
+      timeout: 200ms
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:59092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        delivery.timeout.ms: 10000
+        request.timeout.ms: 5000
+    consumer:
+      group-id: freshproof
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        max.poll.interval.ms: 600000
+    listener:
+      ack-mode: manual_immediate
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+freshproof:
+  cache:
+    mode: floor
+    value-ttl: 60
+    floor-ttl: 86400
+  consumer:
+    on-failure: continue
+  read:
+    policy: projection-then-canon
+    deadline-ms: 300
+    canon-reserve-ms: 100
+  approve:
+    mode: guard
+  reconcile:
+    reference: independent
+    rows: 100000
+  budget:
+    mode: rate-and-bulkhead
+    rate: 200
+    concurrent: 20
+    scale: 0.1
+  external:
+    watermark: off
+    max-age-seconds: 30
+logging:
+  level:
+    org.apache.kafka: WARN
+    org.springframework.kafka: WARN
