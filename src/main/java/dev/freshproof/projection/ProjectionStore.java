@@ -29,4 +29,13 @@ public class ProjectionStore {
         synchronized (this) { notifyAll(); }
     }
     public synchronized void awaitChange(long millis) throws InterruptedException { if (millis > 0) wait(millis); }
+    /** Baseline fixture import; invoked only by the consumer's demo fixture path. */
+    public void applyBatch(List<Card> cards) {
+        jdbc.batchUpdate("""
+            INSERT INTO projection.person_card VALUES (?,?,?,?,?,?)
+            ON CONFLICT(person_id) DO NOTHING
+            """,cards,500,(s,c) -> {
+                s.setLong(1,c.person());s.setLong(2,c.revision());s.setString(3,c.epoch());s.setString(4,json.write(c));s.setLong(5,0);s.setTimestamp(6,Timestamp.from(clock.instant()));
+            });
+    }
 }

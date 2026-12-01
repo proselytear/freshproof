@@ -11,6 +11,7 @@ import dev.freshproof.token.*;
 import dev.freshproof.guard.TripGuard;
 import dev.freshproof.budget.*;
 import org.springframework.core.env.Environment;
+import dev.freshproof.reconcile.Reconciler;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import java.time.*;
@@ -36,22 +37,25 @@ public class ScenarioService {
     final CanonBudget budget;
     final CanonWork work;
     final double scale;
+    final Reconciler reconciler;
+    final int reconcileRows;
     public ScenarioService(CanonStore canon, ProjectionStore projection, CardCache cache, CardReader reader,
-                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads, TripGuard guard,CanonBudget budget,CanonWork work,Environment env) {
+                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads, TripGuard guard,CanonBudget budget,CanonWork work,Environment env,Reconciler reconciler) {
         this.canon=canon; this.projection=projection; this.cache=cache; this.reader=reader; this.relay=relay;
         this.consumer=consumer; this.modes=modes; this.faults=faults; this.gate=gate; this.clock=(LabClock)clock;
         this.obligations=obligations;
         this.tokens=tokens;this.reads=reads;
         this.guard=guard;
         this.budget=budget;this.work=work;this.scale=env.getProperty("freshproof.budget.scale",Double.class,0.1);
+        this.reconciler=reconciler;this.reconcileRows=env.getProperty("freshproof.reconcile.rows",Integer.class,100000);
     }
-    public List<String> list() { return List.of("S01","S02","S03","S05","S06","S07","S08","S09","S11","S12"); }
+    public List<String> list() { return List.of("S01","S02","S03","S04","S05","S06","S07","S08","S09","S11","S12"); }
     public synchronized String run(String id) {
         if (id.equals("all")) { StringBuilder b=new StringBuilder(); list().forEach(s -> b.append(run(s)).append('\n')); return b.toString(); }
         try {
             reset();
             var report = new ScenarioReport(id,"Верить нельзя проверить");
-            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); case "S08" -> s08(report); case "S09" -> s09(report); case "S11" -> s11(report); case "S12" -> s12(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
+            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S04" -> s04(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); case "S08" -> s08(report); case "S09" -> s09(report); case "S11" -> s11(report); case "S12" -> s12(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
             return report.save();
         } finally { gate.releaseAll(); faults.reset(); modes.reset(); modes.automatic=true; }
     }
@@ -373,5 +377,32 @@ public class ScenarioService {
         r.line("чтение без токена | ответ с версией и acceptedAt");
         r.check(reader.read(42).acceptedAt()!=null,"ordinary read has time");
         r.outcome("исходы и политика разделены", "свидетельство проверяется для выбранного действия; неизвестное не становится подтвержденным");
+    }
+    void s04(ScenarioReport r) {
+        faults.mapperBug=true; bootstrap(77,12,"TERMINATED","продажи");
+        r.check(canon.read(77).revision()==12 && projection.read(77).revision()==12 && projection.read(77).status().equals("ACTIVE"),"same revision different contents");
+        r.parameter("Сотрудник 77: канон версия 12 TERMINATED, проекция версия 12 ACTIVE.");
+        modes.reference="same-mapper"; r.check(reconciler.scan().mismatches()==0,"shared bug invisible");
+        r.line("same-mapper: расхождений нет. Общий дефект воспроизведен.");
+        modes.reference="independent"; r.check(reconciler.scan().mismatches()==1,"independent SQL detects mismatch");
+        r.check(projection.read(77).status().equals("ACTIVE"),"reconcile does not repair");
+        r.line("independent: расхождение найдено прямым SQL статуса. Проекция осталась прежней. Исправление отдельно.");
+        change(77,"department","поддержка"); var deferred=reconciler.scan();
+        r.check(deferred.deferred()==1 && deferred.mismatches()==0,"different revisions deferred");
+        r.line("Версии различаются: запись отложена, расхождением не считается.");
+        r.parameter("Цена полного обхода: N=10 млн карточек, скорость=5000 строк/с, окно=5 минут.");
+        r.calculated("Чтений=2*N=20000000; длительность=4000 с = 66 мин 40 с; за 5 минут нужно ceil(20000000/300)=66667 строк/с.");
+        reset();
+        canon.jdbc.update("INSERT INTO canon.person SELECT i,1,?,? FROM generate_series(1000,?) i",canon.run,java.sql.Timestamp.from(clock.instant()),999+reconcileRows);
+        canon.jdbc.execute("INSERT INTO canon.employment SELECT person_id,'ACTIVE' FROM canon.person");
+        canon.jdbc.execute("INSERT INTO canon.assignment SELECT person_id,'продажи' FROM canon.person");
+        canon.jdbc.execute("INSERT INTO canon.contact SELECT person_id,'+1-202-555-0142' FROM canon.person");
+        canon.jdbc.execute("INSERT INTO canon.supplier_fact SELECT person_id,'STANDARD' FROM canon.person");
+        var facts=canon.jdbc.query(CanonStore.CARD_SQL.replace(" WHERE p.person_id=?",""),(rs,n) -> new Card(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7),rs.getTimestamp(8).toInstant()));
+        consumer.seedBenchmark(facts);
+        var summary=reconciler.scan(); r.check(summary.compared()==reconcileRows && summary.mismatches()==0,"benchmark covers configured volume");
+        r.parameter("Объем стенда: "+reconcileRows+" карточек. Начальный снимок загружен consumer пакетно; транспорт в замер обхода не включен.");
+        r.measured(String.format(Locale.ROOT,"Прочитано %d строк; длительность %.3f с; скорость %.0f строк/с",summary.reads(),summary.nanos()/1e9,summary.reads()/(summary.nanos()/1e9)));
+        r.outcome("независимое правило обнаружило общий дефект", "сверка проверяет содержимое на равной версии; цена обхода измерена отдельно от доставки");
     }
 }

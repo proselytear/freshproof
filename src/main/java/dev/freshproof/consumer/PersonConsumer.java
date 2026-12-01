@@ -105,4 +105,8 @@ public class PersonConsumer {
             canon.jdbc.update("DELETE FROM canon.blocked_key WHERE person_id=?",person);
         });
     }
+    public void seedBenchmark(java.util.List<dev.freshproof.canon.Card> facts) {
+        // Fixture import still uses the consumer mapper and the sole projection writer.
+        projection.applyBatch(facts.stream().map(mapper::map).toList());
+    }
 }

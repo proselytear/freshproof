@@ -39,6 +39,7 @@ class ScenarioIntegrationTest {
         for(int i=0;i<Integer.getInteger("race.repetitions",1);i++)
             assertThat(scenarios.run("S03")).contains("все режимы проверены");
     }
+    @Test void S04() { assertThat(scenarios.run("S04")).contains("независимое правило обнаружило общий дефект"); }
     @Test void S05() { assertThat(scenarios.run("S05")).contains("обязательства обнаруживают пропуск"); }
     @Test void S06() { assertThat(scenarios.run("S06")).contains("обе политики проверены"); }
     @Test void S07() { assertThat(scenarios.run("S07")).contains("все пути соблюдают токен"); }
