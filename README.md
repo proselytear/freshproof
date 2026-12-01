@@ -147,3 +147,5 @@ postman collection run postman/freshproof.postman_collection.json --no-report-ev
 Проекцию пишет consumer. Пулы канона, проекции и резервных чтений разделены.
 
 [Матрица покрытия](docs/COVERAGE.md), [контракты](docs/contracts), [метрики](docs/OBSERVABILITY.md), [границы](docs/LIMITS.md), [план и допущения](docs/PLAN.md).
+
+[Фактически выполненные проверки и отклонения](docs/VERIFICATION.md).
