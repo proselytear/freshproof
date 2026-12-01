@@ -1,0 +1,242 @@
+{
+  "info": {
+    "name": "freshproof local API contracts",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Synthetic localhost checks. Numeric fixtures are stand parameters. No cloud publication."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    }
+  ],
+  "item": [
+    {
+      "name": "Prepare pipeline S01",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/demo/scenarios/S01"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('scenario completed',()=>{pm.response.to.have.status(200);pm.expect(pm.response.text()).to.include('итог: версия доехала');});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Card has revision and time",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/persons/42"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('card version evidence',()=>{pm.response.to.have.status(200);let c=pm.response.json();pm.expect(c.revision).to.eql(41);pm.expect(c.acceptedAt).to.be.a('string');pm.expect(c.epoch).to.be.a('string');});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "PATCH issues signed token",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/persons/42/phone",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"phone\": \"+1-202-555-0142\"}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('accepted edit',()=>{pm.response.to.have.status(200);let p=pm.response.json();pm.expect(p.revision).to.eql(42);pm.expect(p.token.split('.')).to.have.lengthOf(2);pm.collectionVariables.set('token',p.token);pm.collectionVariables.set('need',p.revision);});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Token cannot return older snapshot",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Min-Revision-Token",
+            "value": "{{token}}"
+          }
+        ],
+        "url": "{{baseUrl}}/persons/42"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('evidence or explicit pending',()=>{let p=pm.response.json();if(pm.response.code===200){pm.expect(p.card.revision).to.be.at.least(Number(pm.collectionVariables.get('need')));pm.expect(p.status).to.eql('OK');}else{pm.response.to.have.status(202);pm.expect(p.status).to.eql('PENDING');pm.expect(p.card).to.eql(null);pm.expect(['condition_not_met','verification_unavailable']).to.include(p.reason);}});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Guard approves active employee",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/trips/1/approve",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"person\": 42, \"commandId\": \"postman-example\"}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('guard decision',()=>{pm.response.to.have.status(200);let p=pm.response.json();pm.expect(p.status).to.eql('APPROVED');pm.expect(p.decision.contract).to.eql('CONTRACT_MET');pm.collectionVariables.set('decision',JSON.stringify(p.decision));});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Retry is idempotent",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/trips/1/approve",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"person\": 42, \"commandId\": \"postman-example\"}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('same immutable decision',()=>{pm.response.to.have.status(200);pm.expect(pm.response.json().decision).to.deep.eql(JSON.parse(pm.collectionVariables.get('decision')));});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Forged token rejected",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Min-Revision-Token",
+            "value": "invalid.signature"
+          }
+        ],
+        "url": "{{baseUrl}}/persons/42"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('invalid signature',()=>{pm.response.to.have.status(400);pm.expect(pm.response.json().code).to.eql('invalid_token');});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Outcomes have separate evidence",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/demo/scenarios/S12"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('both outcomes checked',()=>{pm.response.to.have.status(200);pm.expect(pm.response.text()).to.include('исходы и политика разделены');});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Prometheus exposes distinct reasons",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/actuator/prometheus"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('separate counters and floor invariant',()=>{pm.response.to.have.status(200);let t=pm.response.text();pm.expect(t).to.include('reason=\"condition_not_met\"');pm.expect(t).to.include('reason=\"verification_unavailable\"');pm.expect(t).to.match(/cache_hits_below_floor 0(?:\\.0)?/);});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Scenario catalog complete",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/demo/scenarios"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('all scenarios discoverable',()=>{pm.response.to.have.status(200);for(let n=1;n<=14;n++)pm.expect(pm.response.text()).to.include('S'+String(n).padStart(2,'0'));});"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

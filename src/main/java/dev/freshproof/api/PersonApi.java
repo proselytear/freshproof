@@ -15,7 +15,10 @@ public class PersonApi {
     public record PatchReply(long revision,String token,Card card) {}
     public PersonApi(CardReader reader, CanonStore canon,TokenService tokens,TokenReads reads) { this.reader=reader; this.canon=canon;this.tokens=tokens;this.reads=reads; }
     @GetMapping("/persons/{id}") public ResponseEntity<?> get(@PathVariable long id,@RequestHeader(value="X-Min-Revision-Token",required=false) String token) {
-        if(token==null) return ResponseEntity.ok(reader.read(id));
+        if(token==null) {
+            Card c=reader.read(id);
+            return c==null?ResponseEntity.status(503).body(Map.of("status","PENDING","reason","verification_unavailable")):ResponseEntity.ok(c);
+        }
         TokenReads.Reply reply=reads.read(id,token);
         return ResponseEntity.status(reply.status().equals("OK")?200:202).body(reply);
     }

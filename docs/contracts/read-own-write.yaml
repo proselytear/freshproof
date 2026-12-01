@@ -1,0 +1,7 @@
+action: GET /persons/{id} после PATCH /persons/{id}/phone
+claim: снимок карточки не старее версии из токена
+data: вся карточка (scope = full-card)
+evidence: версия в самом ответе >= minPersonRevision токена; PATCH возвращает принятую версию и токен
+without_evidence: PENDING, причина condition_not_met или verification_unavailable
+budget: 300 мс [параметр стенда] на всю цепочку; канон не более C чтений в секунду и ограниченное число запросов в работе
+owner: команда карточки

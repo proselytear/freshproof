@@ -37,4 +37,7 @@ public class Infrastructure {
     }
     @Bean NewTopic personsTopic() { return TopicBuilder.name("freshproof.persons").partitions(1).replicas(1).build(); }
     @Bean NewTopic deadLetterTopic() { return TopicBuilder.name("freshproof.persons.DLT").partitions(1).replicas(1).build(); }
+    @Bean org.springframework.kafka.listener.DefaultErrorHandler kafkaErrors() {
+        return new org.springframework.kafka.listener.DefaultErrorHandler(new org.springframework.util.backoff.FixedBackOff(100,org.springframework.util.backoff.FixedBackOff.UNLIMITED_ATTEMPTS));
+    }
 }

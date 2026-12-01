@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.sql.Timestamp;
 import java.util.*;
+import io.micrometer.core.instrument.MeterRegistry;
 
 @Component
 public class Reconciler {
@@ -20,8 +21,10 @@ public class Reconciler {
     private final Modes modes;
     private final Json json;
     private final Clock clock;
-    public Reconciler(CanonStore canon,ProjectionStore projection,CardMapper mapper,Modes modes,Json json,Clock clock) {
+    private final MeterRegistry metrics;
+    public Reconciler(CanonStore canon,ProjectionStore projection,CardMapper mapper,Modes modes,Json json,Clock clock,MeterRegistry metrics) {
         this.canon=canon;this.projection=projection;this.mapper=mapper;this.modes=modes;this.json=json;this.clock=clock;
+        this.metrics=metrics;
     }
     public Summary scan() {
         long start=System.nanoTime();
@@ -45,6 +48,9 @@ public class Reconciler {
                     c.person(),c.revision(),expected.status(),c.status(),Timestamp.from(clock.instant()));
             }
         }
-        return new Summary(compared,deferred,mismatches,references.size()+actual.size(),System.nanoTime()-start);
+        long elapsed=System.nanoTime()-start;
+        metrics.counter("reconcile_checked").increment(compared);metrics.counter("reconcile_mismatch").increment(mismatches);metrics.counter("reconcile_deferred").increment(deferred);
+        metrics.timer("reconcile_duration").record(elapsed,java.util.concurrent.TimeUnit.NANOSECONDS);
+        return new Summary(compared,deferred,mismatches,references.size()+actual.size(),elapsed);
     }
 }

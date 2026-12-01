@@ -35,6 +35,7 @@ public class PersonConsumer {
     public final Map<Long, ChangeEvent> received = new ConcurrentHashMap<>();
     public volatile long position;
     public volatile long consumedOffset;
+    public final Object stateLock=new Object();
     public PersonConsumer(Json json, CanonStore canon, ProjectionStore projection, CardMapper mapper, CardCache cache, DemoGate gate,
                           Faults faults, Modes modes, Obligations obligations, KafkaTemplate<String,String> kafka, TransactionTemplate tx) {
         this.json=json; this.canon=canon; this.projection=projection; this.mapper=mapper; this.cache=cache; this.gate=gate;
@@ -53,19 +54,20 @@ public class PersonConsumer {
     public void receive(ConsumerRecord<String,String> record, Acknowledgment ack) {
         ChangeEvent event = json.read(record.value(), ChangeEvent.class);
         gate.reach("consumer.before-apply");
-        if (event.run().equals(canon.run)) {
-            process(event);
-        }
-        ack.acknowledge();
-        if(event.run().equals(canon.run)) {
-            consumedOffset=record.offset()+1; position=event.seq(); received.put(event.seq(),event);
-            synchronized(this) { notifyAll(); }
+        synchronized(stateLock) {
+            if (event.run().equals(canon.run)) process(event);
+            ack.acknowledge();
+            if(event.run().equals(canon.run)) {
+                consumedOffset=record.offset()+1; position=event.seq(); received.put(event.seq(),event);
+                synchronized(this) { notifyAll(); }
+            }
         }
     }
     private void apply(ChangeEvent event) {
         var card=mapper.map(event.facts());
         projection.apply(card,event.seq()); // committed independently before Redis
         var applied=projection.read(card.person());
+        gate.reach("consumer.before-floor");
         cache.afterApply(applied); // exception here prevents confirmation and offset commit
         obligations.confirm(card.person(),applied.revision());
     }

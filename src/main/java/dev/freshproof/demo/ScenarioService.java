@@ -13,6 +13,7 @@ import dev.freshproof.budget.*;
 import org.springframework.core.env.Environment;
 import dev.freshproof.reconcile.Reconciler;
 import dev.freshproof.external.ExternalSource;
+import dev.freshproof.api.EndpointContracts;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import java.time.*;
@@ -41,8 +42,15 @@ public class ScenarioService {
     final Reconciler reconciler;
     final int reconcileRows;
     final ExternalSource external;
+    final IncidentCheck incident;
+    final EndpointContracts contracts;
+    final org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext web;
+    final dev.freshproof.config.Json json;
+    final io.micrometer.core.instrument.MeterRegistry metrics;
+    int lastHttpStatus;
+    final java.net.http.HttpClient http=java.net.http.HttpClient.newHttpClient();
     public ScenarioService(CanonStore canon, ProjectionStore projection, CardCache cache, CardReader reader,
-                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads, TripGuard guard,CanonBudget budget,CanonWork work,Environment env,Reconciler reconciler,ExternalSource external) {
+                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads, TripGuard guard,CanonBudget budget,CanonWork work,Environment env,Reconciler reconciler,ExternalSource external,IncidentCheck incident,EndpointContracts contracts,org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext web,dev.freshproof.config.Json json,io.micrometer.core.instrument.MeterRegistry metrics) {
         this.canon=canon; this.projection=projection; this.cache=cache; this.reader=reader; this.relay=relay;
         this.consumer=consumer; this.modes=modes; this.faults=faults; this.gate=gate; this.clock=(LabClock)clock;
         this.obligations=obligations;
@@ -51,14 +59,15 @@ public class ScenarioService {
         this.budget=budget;this.work=work;this.scale=env.getProperty("freshproof.budget.scale",Double.class,0.1);
         this.reconciler=reconciler;this.reconcileRows=env.getProperty("freshproof.reconcile.rows",Integer.class,100000);
         this.external=external;
+        this.incident=incident;this.contracts=contracts;this.web=web;this.json=json;this.metrics=metrics;
     }
-    public List<String> list() { return List.of("S01","S02","S03","S04","S05","S06","S07","S08","S09","S10","S11","S12"); }
+    public List<String> list() { return java.util.stream.IntStream.rangeClosed(1,14).mapToObj(i -> "S%02d".formatted(i)).toList(); }
     public synchronized String run(String id) {
         if (id.equals("all")) { StringBuilder b=new StringBuilder(); list().forEach(s -> b.append(run(s)).append('\n')); return b.toString(); }
         try {
             reset();
             var report = new ScenarioReport(id,"Верить нельзя проверить");
-            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S04" -> s04(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); case "S08" -> s08(report); case "S09" -> s09(report); case "S10" -> s10(report); case "S11" -> s11(report); case "S12" -> s12(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
+            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S04" -> s04(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); case "S08" -> s08(report); case "S09" -> s09(report); case "S10" -> s10(report); case "S11" -> s11(report); case "S12" -> s12(report); case "S13" -> s13(report); case "S14" -> s14(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
             return report.save();
         } finally { gate.releaseAll(); faults.reset(); modes.reset(); modes.automatic=true; }
     }
@@ -67,19 +76,29 @@ public class ScenarioService {
         budget.awaitIdle(); work.reset(); budget.reset();
         external.reset();
         synchronized (relay) {
+          synchronized(consumer.stateLock) {
             canon.run=UUID.randomUUID().toString();
             canon.jdbc.execute("TRUNCATE canon.person,canon.employment,canon.assignment,canon.contact,canon.supplier_fact,canon.outbox,canon.delivery_obligation,canon.trip,canon.decision,canon.source_watermark,canon.blocked_key,canon.parked_event,canon.discrepancy,projection.person_card CASCADE");
             canon.jdbc.execute("ALTER SEQUENCE canon.outbox_seq RESTART WITH 1041");
+          }
         }
         cache.reset(); consumer.received.clear(); consumer.position=0; faults.reset(); modes.reset();
         clock.set(Instant.parse("2026-12-01T14:30:00Z"));
     }
     ChangeEvent change(long id, String field, String value) { return canon.change(id,field,value); }
     void deliver(ChangeEvent event) { relay.flush(); consumer.awaitSeq(event.seq()); }
+    Card httpCard(long id) {
+        try {
+            var request=java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:"+web.getWebServer().getPort()+"/persons/"+id)).GET().build();
+            var response=http.send(request,java.net.http.HttpResponse.BodyHandlers.ofString());lastHttpStatus=response.statusCode();
+            if(lastHttpStatus!=200) throw new IllegalStateException("HTTP "+lastHttpStatus+": "+response.body());
+            return json.read(response.body(),Card.class);
+        } catch(Exception e) { throw new IllegalStateException(e); }
+    }
     void s01(ScenarioReport r) {
         canon.seed(42,40,"ACTIVE","продажи");
         ChangeEvent e=change(42,"phone","+1-202-555-0141"); deliver(e);
-        Card answer=reader.read(42);
+        Card answer=httpCard(42);
         long outbox=canon.jdbc.queryForObject("SELECT revision FROM canon.outbox WHERE seq=?",Long.class,e.seq());
         r.parameter("Сотрудник 42. Телефон изменен. Ожидается версия 41.");
         r.measured("канон: версия "+canon.read(42).revision()+"; outbox: версия "+outbox+"; Kafka: версия "+consumer.received.get(e.seq()).facts().revision());
@@ -102,11 +121,12 @@ public class ScenarioService {
             r.parameter("t1  загрузчик кэша  прочитал проекцию: версия 7");
             r.parameter("t2  загрузчик кэша  остановлен в loader.after-projection-read");
             deliver(change(42,"department","поддержка"));
+            incident.capture(42,8,"поддержка");
             r.parameter("t3  проекция  стала версией 8, ключ в кэше удален");
             if(mode.equals("delayed-invalidation")) { cache.awaitSecondDeletion(); r.parameter("Второе удаление завершено. Задержка удаления 20 мс."); }
             gate.release("loader.after-projection-read");
             loader.get(10,TimeUnit.SECONDS);
-            Card answer=reader.read(42);
+            Card answer=httpCard(42);
             r.parameter(mode.equals("floor") ? "t4  publishIfEligible  поздняя версия 7 отклонена, floor 8" : "t4  загрузчик кэша  записал в пустой ключ версию 7");
             r.measured("t5  API  GET отдал версию "+answer.revision()+", отдел "+answer.department());
             r.check(answer.revision()==(mode.equals("floor")?8:7),"cache race "+mode);
@@ -124,14 +144,18 @@ public class ScenarioService {
         change(42,"department","поддержка"); // Relay held: canon knows, projection does not.
         r.check(reader.read(42).revision()==7,"floor is not a delivery accelerator");
         r.parameter("Граница: канон версия 8, проекция версия 7, floor 7. GET отдал версию 7.");
-        r.measured("cache_hits_below_floor = 0");
+        r.measured("cache_hits_below_floor = "+cache.hitsBelowFloor());
+        r.check(cache.hitsBelowFloor()==0,"floor invariant");
         r.outcome("все режимы проверены", "после raiseFloor защищенный путь соблюдает планку; floor не ускоряет доставку");
     }
     void s02(ScenarioReport r) {
+        double hitsBefore=metrics.counter("cache_hits").count(), missesBefore=metrics.counter("cache_misses").count();
         race(r,"plain");
-        Card answer=reader.read(42);
+        Card answer=httpCard(42);
         r.measured("Пользователь: версия "+answer.revision()+", продажи. Канон: версия "+canon.read(42).revision()+", поддержка.");
-        r.measured("Код ответа: 200; ошибки чтения: 0; лаг consumer: "+(relay.endOffset-consumer.consumedOffset)+". Повторный GET попал в кэш.");
+        double hits=metrics.counter("cache_hits").count()-hitsBefore, misses=metrics.counter("cache_misses").count()-missesBefore;
+        r.measured("Код ответа: "+lastHttpStatus+"; ошибки этого GET: "+(lastHttpStatus>=500?1:0)+"; лаг consumer: "+(relay.endOffset-consumer.consumedOffset)+"; попадания кэша: "+hits+", промахи: "+misses);
+        r.calculated("Доля попаданий этой серии: "+hits/(hits+misses));
         r.check(relay.endOffset==consumer.consumedOffset,"lag zero");
         r.outcome("проблема воспроизведена", "метрики компонентов не устанавливают версию отдельного ответа");
     }
@@ -232,7 +256,7 @@ public class ScenarioService {
         TokenReads.Reply unmet=reads.read(42,future); r.check(unmet.reason().equals("condition_not_met"),"unmet reason"); tokenResult(r,unmet,"pending");
         faults.cacheDelayMs=80; TokenReads.Reply slow=reads.read(42,token); tokenResult(r,slow,"canon");
         r.check(slow.remainingMs()<220,"one shared deadline"); faults.cacheDelayMs=0;
-        for(var bad:List.of(new TokenService.Claims(43,"full-card",canon.run,41,"person-api"),new TokenService.Claims(42,"full-card","old-epoch",41,"person-api"))) {
+        for(var bad:List.of(new TokenService.Claims(43,"full-card",canon.run,41,"person-api"),new TokenService.Claims(42,"full-card","old-epoch",41,"person-api"),new TokenService.Claims(42,"status-only",canon.run,41,"person-api"),new TokenService.Claims(42,"full-card",canon.run,41,"other-api"))) {
             boolean rejected=false; try { reads.read(42,tokens.issue(bad)); } catch(IllegalArgumentException e) { rejected=true; }
             r.check(rejected,"wrong person/epoch rejected");
         }
@@ -430,5 +454,38 @@ public class ScenarioService {
         r.check(stale.decision()==null && stale.reason().equals("verification_unavailable"),"stale source denies execution");
         r.line("Отметка старше предела: verification_unavailable. Команда не выполнена.");
         r.outcome("полнота источника выделена отдельно", "guard подтверждает состояние канона; полноту до времени подтверждает свидетельство поставщика");
+    }
+    void s13(ScenarioReport r) {
+        r.line("Общий дефект: S04, same-mapper. Воспроизведение использует тот же маппер и пропускает ошибку статуса.");
+        faults.mapperBug=true; bootstrap(77,12,"TERMINATED","продажи"); modes.reference="same-mapper";
+        r.check(reconciler.scan().mismatches()==0,"shared verifier bug"); modes.reference="independent";
+        r.check(reconciler.scan().mismatches()==1,"independent verifier detects");
+        for(String mode:List.of("rate-only","rate-and-bulkhead")) {
+            reset();bootstrap(42,41,"ACTIVE","продажи");modes.readPolicy="canon-first";modes.budget=mode;budget.configure(100,2);
+            gate.hold("canon.before-read");String token=tokens.issue(canon.read(42));
+            List<CompletableFuture<TokenReads.Reply>> requests=new ArrayList<>();
+            for(int i=0;i<10;i++) requests.add(CompletableFuture.supplyAsync(() -> reads.read(42,token)));
+            budget.awaitInFlight(mode.equals("rate-only")?10:2);
+            r.measured(mode+": запросов в работе "+budget.inFlight()+", пик "+budget.peak());
+            if(mode.equals("rate-only")) r.check(budget.peak()==10,"rate alone leaves hidden work");
+            else r.check(budget.peak()<=2,"bulkhead bounds work");
+            gate.release("canon.before-read"); requests.forEach(CompletableFuture::join);budget.awaitIdle();
+        }
+        r.parameter("Резервные чтения остановлены точкой паузы. Частота не превышает 100 запросов/с; ограничение работы bulkhead=2.");
+        race(r,"plain"); r.check(relay.endOffset==consumer.consumedOffset,"false recovery lag zero");
+        String check=incident.check();r.line(check);r.check(check.contains("условие не выполнено"),"components healthy is not recovery");
+        modes.cache="floor";cache.raiseFloor(42,8);
+        check=incident.check();r.line(check);r.check(check.contains("условие выполнено"),"repeat original request closes incident");
+        r.outcome("проверка проверки выполнена", "закрытие инцидента подтверждено повтором исходного запроса и его условия");
+    }
+    void s14(ScenarioReport r) {
+        for(var entry:contracts.load().entrySet()) {
+            r.line("Контракт "+entry.getKey());
+            var evidence=entry.getKey().equals("approve-trip.yaml")?Map.of("action","S08 S09","claim","S09 S10","data","S09","evidence","S09","without_evidence","S10 S12","budget","S11","owner","S14"):
+                entry.getKey().equals("ordinary-card.yaml")?Map.of("action","S01","claim","S05","data","S01","evidence","S01 S05","without_evidence","S02 S03","budget","S11","owner","S14"):
+                Map.of("action","S01 S07","claim","S07","data","S07","evidence","S07","without_evidence","S07 S12","budget","S07 S11 S13","owner","S14");
+            for(String field:EndpointContracts.FIELDS) r.line(field+": "+entry.getValue().get(field)+" | свидетельство: "+evidence.get(field));
+        }
+        r.outcome("контракты заполнены", "каждое действие имеет утверждение, данные, свидетельство, поведение без него, бюджет и владельца");
     }
 }

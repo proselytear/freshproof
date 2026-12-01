@@ -18,6 +18,7 @@ import java.util.concurrent.*;
 
 @Service
 public class TokenReads {
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(TokenReads.class);
     public record Reply(String status,String reason,Card card,String path,long remainingMs) {}
     private final TokenService tokens;
     private final CardCache cache;
@@ -38,8 +39,8 @@ public class TokenReads {
         this.work=work;
     }
     private boolean eligible(Card c,TokenService.Claims need) { return c!=null && c.epoch().equals(need.epoch()) && c.revision()>=need.minPersonRevision(); }
-    private Reply ok(Card c,String path,Deadline d) { metrics.counter("token_read_completed","path",path).increment(); return new Reply("OK",null,c,path,d.remainingMs()); }
-    private Reply pending(String reason,Deadline d) { metrics.counter("token_read_pending","reason",reason).increment(); return new Reply("PENDING",reason,null,"pending",d.remainingMs()); }
+    private Reply ok(Card c,String path,Deadline d) { metrics.counter("token_read_completed","path",path).increment();log.info("read person={} revision={} path={} [замер этого запуска]",c.person(),c.revision(),path); return new Reply("OK",null,c,path,d.remainingMs()); }
+    private Reply pending(String reason,Deadline d,long person) { log.info("read person={} revision=unknown path=pending reason={} [замер этого запуска]",person,reason); metrics.counter("token_read_pending","reason",reason).increment(); return new Reply("PENDING",reason,null,"pending",d.remainingMs()); }
     public Reply read(long id,String token) {
         Deadline deadline=new Deadline(timeout);
         var need=tokens.validate(token,id);
@@ -47,28 +48,32 @@ public class TokenReads {
             if(modes.readPolicy.equals("canon-first") || modes.readPolicy.equals("canon-always")) return canon(id,need,deadline);
             Card c=deadline.call(executor,() -> { delay(faults.cacheDelayMs); return cache.get(id); });
             if(eligible(c,need)) return ok(c,"cache",deadline);
-            if(modes.readPolicy.equals("cache-only")) return pending("condition_not_met",deadline);
+            if(modes.readPolicy.equals("cache-only")) return pending("condition_not_met",deadline,id);
             c=deadline.call(executor,() -> projection.read(id));
-            if(eligible(c,need)) { publish(c); return ok(c,"projection",deadline); }
-            gate.reach("token.before-wait");
+            if(eligible(c,need)) { publish(c,deadline); return ok(c,"projection",deadline); }
+            deadline.call(executor,() -> { gate.reach("token.before-wait");return null; });
             while(deadline.remainingMs()>reserve) {
                 c=deadline.call(executor,() -> projection.read(id));
-                if(eligible(c,need)) { publish(c); return ok(c,"wait",deadline); }
+                if(eligible(c,need)) { publish(c,deadline); return ok(c,"wait",deadline); }
                 projection.awaitChange(Math.min(10,Math.max(1,deadline.remainingMs()-reserve)));
             }
             return canon(id,need,deadline);
-        } catch(Exception e) { return pending("verification_unavailable",deadline); }
+        } catch(Exception e) { return pending("verification_unavailable",deadline,id); }
     }
-    private void publish(Card c) { cache.raiseFloor(c.person(),c.revision()); cache.publish(c); }
+    private void publish(Card c,Deadline d) throws Exception { d.call(executor,() -> { cache.raiseFloor(c.person(),c.revision()); cache.publish(c); return null; }); }
     private Reply canon(long id,TokenService.Claims need,Deadline deadline) {
-        if(deadline.remainingMs()==0) return pending("verification_unavailable",deadline);
+        if(deadline.remainingMs()==0) return pending("verification_unavailable",deadline,id);
         AutoCloseable permit=budget.tryAcquire();
-        if(permit==null) return pending("verification_unavailable",deadline);
+        if(permit==null) return pending("verification_unavailable",deadline,id);
         java.util.concurrent.atomic.AtomicBoolean started=new java.util.concurrent.atomic.AtomicBoolean();
+        var cancelled=new java.util.concurrent.atomic.AtomicBoolean();
         long began=System.nanoTime();
         try {
             Card c=deadline.call(executor,() -> {
-                started.set(true);
+                synchronized(started) {
+                    if(cancelled.get()) throw new CancellationException();
+                    started.set(true);
+                }
                 try(permit;var slot=work.enter(false,deadline.remainingMs())) {
                 if(faults.canonUnavailable) throw new IllegalStateException("canon unavailable");
                 delay(faults.canonDelayMs); gate.reach("canon.before-read");
@@ -80,10 +85,12 @@ public class TokenReads {
                 });
                 }
             });
-            return eligible(c,need)?ok(c,"canon",deadline):pending("condition_not_met",deadline);
+            return eligible(c,need)?ok(c,"canon",deadline):pending("condition_not_met",deadline,id);
         } catch(Exception e) {
-            if(!started.get()) try { permit.close(); } catch(Exception ignored) { }
-            return pending("verification_unavailable",deadline);
+            synchronized(started) {
+                if(!started.get()) { cancelled.set(true);try { permit.close(); } catch(Exception ignored) { } }
+            }
+            return pending("verification_unavailable",deadline,id);
         } finally { metrics.timer("canon_fallback_duration").record(System.nanoTime()-began,TimeUnit.NANOSECONDS); }
     }
     /** Simulated service latency. Ordering in race scenarios uses DemoGate exclusively. */

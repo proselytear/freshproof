@@ -1,4 +1,13 @@
+server:
+  address: 127.0.0.1
 spring:
+  output:
+    ansi:
+      enabled: never
+  task:
+    scheduling:
+      pool:
+        size: 4
   profiles:
     default: demo
   datasource:
@@ -56,7 +65,7 @@ freshproof:
     concurrent: 20
     scale: 0.1
   external:
-    watermark: off
+    watermark: 'off'
     max-age-seconds: 30
 logging:
   level:

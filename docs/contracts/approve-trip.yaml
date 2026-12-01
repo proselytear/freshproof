@@ -1,0 +1,8 @@
+action: POST /trips/{id}/approve
+claim: сотрудник ACTIVE в точке фиксации решения
+data: поле статуса в каноне
+evidence: guard, решение записано в той же транзакции, basis_revision сохранен
+without_evidence: команда не выполняется; condition_not_met при отказе условия, verification_unavailable при отсутствии проверки
+budget: зависит от доступности канона; отдельный пул и резерв канона для команд
+owner: владелец сценария командировок
+external: EXTERNAL_COMPLETENESS_NOT_CLAIMED, пока поставщик не дает отметку полноты

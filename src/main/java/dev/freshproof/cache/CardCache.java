@@ -27,13 +27,14 @@ public class CardCache {
     private final DefaultRedisScript<List> get = script("guardedGet", List.class);
     private final ScheduledExecutorService invalidator=Executors.newSingleThreadScheduledExecutor();
     private final Set<Long> known=ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.atomic.AtomicLong belowFloor=new java.util.concurrent.atomic.AtomicLong();
     private volatile CompletableFuture<Void> secondDeletion=CompletableFuture.completedFuture(null);
     public CardCache(StringRedisTemplate redis, Json json, Modes modes, MeterRegistry metrics, Environment env) {
         this.redis=redis; this.json=json; this.modes=modes; this.metrics=metrics;
         valueTtl=env.getProperty("freshproof.cache.value-ttl",Long.class,60L);
         floorTtl=env.getProperty("freshproof.cache.floor-ttl",Long.class,86400L);
         if(floorTtl<=valueTtl) throw new IllegalArgumentException("floor TTL must exceed value TTL");
-        metrics.gauge("cache_hits_below_floor", 0);
+        metrics.gauge("cache_hits_below_floor",belowFloor);
     }
     private static <T> DefaultRedisScript<T> script(String name, Class<T> type) {
         DefaultRedisScript<T> s=new DefaultRedisScript<>(); s.setLocation(new ClassPathResource("lua/"+name+".lua")); s.setResultType(type); return s;
@@ -48,7 +49,9 @@ public class CardCache {
                 metrics.counter(code == -1 ? "cache_floor_missing" : "cache_guarded_miss").increment();
                 metrics.counter("cache_misses").increment(); return null;
             }
-            metrics.counter("cache_hits").increment(); return json.read(result.get(2).toString(),Card.class);
+            Card card=json.read(result.get(2).toString(),Card.class);
+            if(card.revision()<((Number)result.get(3)).longValue()) { belowFloor.incrementAndGet();throw new IllegalStateException("cache below floor"); }
+            metrics.counter("cache_hits").increment(); return card;
         }
         Object payload = redis.opsForHash().get(valueKey(id), "payload");
         metrics.counter(payload == null ? "cache_misses" : "cache_hits").increment();
@@ -68,6 +71,7 @@ public class CardCache {
     public void raiseFloor(long id, long revision) { redis.execute(raise,List.of(floorKey(id)),Long.toString(revision),Long.toString(floorTtl)); }
     public Long floor(long id) { String v=redis.opsForValue().get(floorKey(id)); return v == null ? null : Long.valueOf(v); }
     public void loseFloor(long id) { redis.delete(floorKey(id)); }
+    public long hitsBelowFloor() { return belowFloor.get(); }
     public void afterApply(Card card) {
         // Even teaching modes maintain the watermark for delivery obligations.
         raiseFloor(card.person(),card.revision()); invalidate(card.person());
@@ -78,6 +82,15 @@ public class CardCache {
     }
     public void awaitSecondDeletion() { secondDeletion.join(); }
     public void invalidate(long id) { redis.delete(valueKey(id)); }
-    public void reset() { awaitSecondDeletion(); for (long id : Set.copyOf(known)) { invalidate(id); redis.delete(floorKey(id)); } known.clear(); }
+    public void reset() {
+        awaitSecondDeletion();
+        // A new process must also remove keys left by the preceding demo run.
+        Set<String> keys=new HashSet<>();
+        try(var cursor=redis.scan(org.springframework.data.redis.core.ScanOptions.scanOptions().match("{person:*}:*").count(500).build())) {
+            cursor.forEachRemaining(keys::add);
+        }
+        if(!keys.isEmpty()) redis.delete(keys);
+        known.clear();
+    }
     @PreDestroy void close() { invalidator.shutdownNow(); }
 }

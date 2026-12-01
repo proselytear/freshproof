@@ -25,6 +25,8 @@ dependencies {
 }
 tasks.named('test') {
     useJUnitPlatform()
+    inputs.file('docs/COVERAGE.md')
+    inputs.dir('docs/contracts')
     maxHeapSize = '1g'
     systemProperty 'race.repetitions', System.getProperty('race.repetitions', '1')
     testLogging { events 'failed', 'skipped'; exceptionFormat 'full' }
