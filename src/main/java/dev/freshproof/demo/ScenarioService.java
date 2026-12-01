@@ -6,6 +6,7 @@ import dev.freshproof.canon.*;
 import dev.freshproof.consumer.PersonConsumer;
 import dev.freshproof.outbox.*;
 import dev.freshproof.projection.ProjectionStore;
+import dev.freshproof.obligation.Obligations;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import java.time.*;
@@ -24,18 +25,20 @@ public class ScenarioService {
     final Faults faults;
     final DemoGate gate;
     final LabClock clock;
+    final Obligations obligations;
     public ScenarioService(CanonStore canon, ProjectionStore projection, CardCache cache, CardReader reader,
-                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock) {
+                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations) {
         this.canon=canon; this.projection=projection; this.cache=cache; this.reader=reader; this.relay=relay;
         this.consumer=consumer; this.modes=modes; this.faults=faults; this.gate=gate; this.clock=(LabClock)clock;
+        this.obligations=obligations;
     }
-    public List<String> list() { return List.of("S01","S02","S03"); }
+    public List<String> list() { return List.of("S01","S02","S03","S05","S06"); }
     public synchronized String run(String id) {
         if (id.equals("all")) { StringBuilder b=new StringBuilder(); list().forEach(s -> b.append(run(s)).append('\n')); return b.toString(); }
         try {
             reset();
             var report = new ScenarioReport(id,"Верить нельзя проверить");
-            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
+            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S05" -> s05(report); case "S06" -> s06(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
             return report.save();
         } finally { gate.releaseAll(); faults.reset(); modes.reset(); modes.automatic=true; }
     }
@@ -109,5 +112,71 @@ public class ScenarioService {
         r.measured("Код ответа: 200; ошибки чтения: 0; лаг consumer: "+(relay.endOffset-consumer.consumedOffset)+". Повторный GET попал в кэш.");
         r.check(relay.endOffset==consumer.consumedOffset,"lag zero");
         r.outcome("проблема воспроизведена", "метрики компонентов не устанавливают версию отдельного ответа");
+    }
+    void s05(ScenarioReport r) {
+        canon.seed(42,7,"ACTIVE","продажи"); canon.seed(43,0,"ACTIVE","поддержка");
+        ChangeEvent a=change(42,"phone","+1-202-555-0141");
+        ChangeEvent b=change(42,"phone","+1-202-555-0142");
+        ChangeEvent c=change(43,"department","поддержка"); ChangeEvent d=change(43,"department","продажи");
+        faults.skip.add(b.seq()); deliver(d);
+        r.check(consumer.position==1044 && relay.endOffset==consumer.consumedOffset && obligations.frontier()==1041,"gap despite zero lag");
+        r.check(obligations.status(1042).equals("OPEN"),"skipped obligation open");
+        r.measured("позиция consumer 1044, лаг 0, completedFrontier "+obligations.frontier());
+        r.parameter("Обязательство: seq 1042, person 42, версия 9, срок +30 с, OPEN.");
+        clock.advance(Duration.ofSeconds(31)); obligations.observe();
+        r.check(obligations.status(1042).equals("VIOLATED"),"deadline violation");
+        r.parameter("Часы искусственно сдвинуты на 31 с. Наблюдатель поставил VIOLATED.");
+        // A later full snapshot confirms the missing revision without erasing its violation.
+        deliver(change(42,"phone","+1-202-555-0143"));
+        r.check(obligations.status(1042).equals("CONFIRMED") && obligations.row(1042).get("violated_at")!=null,"late confirmation retains violation");
+        r.line("Позднее подтверждение сохранило violated_at.");
+        reset(); canon.seed(42,8,"ACTIVE","продажи");
+        ChangeEvent pending=change(42,"phone","+1-202-555-0142");
+        gate.hold("consumer.before-apply"); relay.flush(); gate.awaitReached("consumer.before-apply");
+        clock.advance(Duration.ofSeconds(31)); obligations.observe();
+        r.check(obligations.status(pending.seq()).equals("VIOLATED"),"observer independent of stopped consumer");
+        gate.release("consumer.before-apply"); consumer.awaitSeq(pending.seq());
+        r.line("Consumer остановлен в точке паузы. Независимый наблюдатель обнаружил нарушение.");
+        reset(); canon.seed(42,8,"ACTIVE","продажи");
+        ChangeEvent failed=change(42,"phone","+1-202-555-0142"); faults.fail.add(failed.seq()); deliver(failed);
+        r.check(obligations.status(failed.seq()).equals("UNCONFIRMED") && consumer.deadLetters.containsKey(failed.seq()),"DLT not delivered");
+        r.line("Сбой применения: DLT, UNCONFIRMED. Доставленным не считается.");
+        reset(); canon.seed(42,8,"ACTIVE","продажи");
+        try { new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(canon.jdbc.getDataSource())).executeWithoutResult(t -> {
+            canon.jdbc.queryForObject("SELECT nextval('canon.outbox_seq')",Long.class); t.setRollbackOnly();
+        }); } catch(Exception e) { throw new IllegalStateException(e); }
+        ChangeEvent gap=change(42,"phone","+1-202-555-0142"); deliver(gap);
+        r.check(gap.seq()==1042 && obligations.frontier()==1042,"sequence rollback gap not blocking");
+        r.parameter("После отката номер 1041 отсутствует. Обязательство 1042 CONFIRMED, completedFrontier 1042.");
+        r.outcome("обязательства обнаруживают пропуск", "лаг описывает позицию чтения; обязательство свидетельствует о применении и floor");
+    }
+    void s06(ScenarioReport r) {
+        for(String policy:List.of("stop","continue","key-order")) {
+            reset(); modes.onFailure=policy.equals("stop")?"stop":"continue"; faults.keyOrdering=policy.equals("key-order");
+            canon.seed(42,7,"ACTIVE","продажи"); canon.seed(43,0,"ACTIVE","поддержка");
+            ChangeEvent first=change(42,"phone","+1-202-555-0141"); deliver(first);
+            ChangeEvent failed=change(42,"phone","+1-202-555-0142"); faults.fail.add(failed.seq());
+            ChangeEvent other=change(43,"department","продажи"); ChangeEvent next=change(42,"department","поддержка");
+            if(policy.equals("stop")) gate.hold("consumer.stopped");
+            relay.flush();
+            if(policy.equals("stop")) {
+                gate.awaitReached("consumer.stopped"); clock.advance(Duration.ofSeconds(31)); obligations.observe();
+                r.check(projection.read(43)==null && obligations.status(other.seq()).equals("VIOLATED"),"stop blocks other keys");
+                r.line("STOP: другие сотрудники ждут, их обязательства VIOLATED.");
+                gate.release("consumer.stopped"); consumer.awaitSeq(next.seq());
+            } else {
+                consumer.awaitSeq(next.seq()); r.check(projection.read(43)!=null,"continue applies other keys");
+                if(policy.equals("key-order")) {
+                    r.check(projection.read(42).revision()==8 && canon.jdbc.queryForObject("SELECT count(*) FROM canon.parked_event",Long.class)==2,"key parked in order");
+                    faults.fail.clear(); consumer.unblock(42);
+                    r.check(projection.read(42).revision()==10,"unblocked applies ordered snapshots");
+                    r.line("Блокировка по ключу: зависимые события в parked_event; починка под SELECT FOR UPDATE, затем применение по порядку.");
+                } else {
+                    r.check(projection.read(42).revision()==10 && obligations.status(failed.seq()).equals("CONFIRMED"),"full state supersedes skipped revision");
+                    r.line("CONTINUE: другие сотрудники применены. Полный снимок следующей версии перекрыл пропуск и подтвердил обязательство по достигнутой версии.");
+                }
+            }
+        }
+        r.outcome("обе политики проверены", "полные снимки допускают перекрытие; зависимые операции требуют порядка по ключу; DLT подтверждением не является");
     }
 }
