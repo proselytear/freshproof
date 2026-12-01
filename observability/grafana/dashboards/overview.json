@@ -1,0 +1,869 @@
+{
+  "uid": "freshproof-overview",
+  "title": "freshproof - Конвейер и свидетельства",
+  "description": "Учебный freshproof. Значения [замер этого запуска], настройки [параметр стенда].",
+  "schemaVersion": 39,
+  "version": 2,
+  "editable": false,
+  "tags": [
+    "freshproof"
+  ],
+  "timezone": "browser",
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "Доступность компонентов и свидетельства ответа",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 5
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Сначала `make demo ID=S03`, затем `make demo ID=S05`. Лаг и HTTP-коды не устанавливают версию отдельного GET. Gauge может пропустить короткое состояние между опросами; смотрите счетчики, логи и отчет. Все числа панелей - [замер этого запуска], интервалы - [параметр стенда]."
+      },
+      "id": 1
+    },
+    {
+      "type": "stat",
+      "title": "Сбор приложения: up",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"freshproof\"}",
+          "legendFormat": "Сбор приложения: up",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value",
+        "wideLayout": true
+      },
+      "id": 2
+    },
+    {
+      "type": "stat",
+      "title": "Попадания ниже floor: инвариант",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 5,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "cache_hits_below_floor{job=\"freshproof\"}",
+          "legendFormat": "Попадания ниже floor: инвариант",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value",
+        "wideLayout": true
+      },
+      "id": 3
+    },
+    {
+      "type": "stat",
+      "title": "Открытые обязательства",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "obligations_open{job=\"freshproof\"}",
+          "legendFormat": "Открытые обязательства",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value",
+        "wideLayout": true
+      },
+      "id": 4
+    },
+    {
+      "type": "stat",
+      "title": "Повтор исходного условия",
+      "description": "Результат последнего incident-check. Значение относится к сохраненному запросу, не ко всем чтениям. Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 5,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "incident_original_condition_met{job=\"freshproof\"}",
+          "legendFormat": "Повтор исходного условия",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value",
+        "wideLayout": true
+      },
+      "id": 5
+    },
+    {
+      "type": "timeseries",
+      "title": "Позиция consumer, frontier и лаг",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "consumer_lag{job=\"freshproof\"}",
+          "legendFormat": "лаг",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "expr": "consumer_position{job=\"freshproof\"}",
+          "legendFormat": "позиция",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "C",
+          "expr": "completed_frontier{job=\"freshproof\"}",
+          "legendFormat": "frontier",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "лаг"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "id": 6
+    },
+    {
+      "type": "timeseries",
+      "title": "HTTP RPS по статусам",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 10,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(status) (rate(http_server_requests_seconds_count{job=\"freshproof\"}[$__rate_interval]))",
+          "legendFormat": "{{status}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "id": 7
+    },
+    {
+      "type": "timeseries",
+      "title": "HTTP p95",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by(le,uri) (rate(http_server_requests_seconds_bucket{job=\"freshproof\",uri!=\"/actuator/prometheus\"}[$__rate_interval])))",
+          "legendFormat": "{{uri}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "id": 8
+    },
+    {
+      "type": "timeseries",
+      "title": "Кэш: попадания и промахи",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 18,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(cache_hits_total{job=\"freshproof\"}[$__rate_interval])",
+          "legendFormat": "hit",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "expr": "rate(cache_misses_total{job=\"freshproof\"}[$__rate_interval])",
+          "legendFormat": "miss",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "C",
+          "expr": "rate(cache_publish_rejected_total{job=\"freshproof\"}[$__rate_interval])",
+          "legendFormat": "публикация отклонена",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "id": 9
+    },
+    {
+      "type": "timeseries",
+      "title": "Обязательства: накопленные нарушения",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "obligation_violated_total{job=\"freshproof\"}",
+          "legendFormat": "VIOLATED",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "expr": "obligation_unconfirmed_total{job=\"freshproof\"}",
+          "legendFormat": "UNCONFIRMED",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "id": 10
+    },
+    {
+      "type": "timeseries",
+      "title": "Сбор метрик компонентов",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job!=\"freshproof\"}",
+          "legendFormat": "{{job}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "id": 11
+    },
+    {
+      "type": "timeseries",
+      "title": "JVM: использованная память",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(area) (jvm_memory_used_bytes{job=\"freshproof\"})",
+          "legendFormat": "{{area}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "id": 12
+    },
+    {
+      "type": "timeseries",
+      "title": "JVM: CPU",
+      "description": " Значения - [замер этого запуска]. Окна и пороги - [параметр стенда]. Отсутствие данных не означает ноль.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "freshproof-mimir"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 34,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "process_cpu_usage{job=\"freshproof\"}",
+          "legendFormat": "JVM: CPU",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "Нет данных",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "id": 13
+    }
+  ],
+  "links": [
+    {
+      "title": "Обзор",
+      "type": "link",
+      "url": "/d/freshproof-overview",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Контракты",
+      "type": "link",
+      "url": "/d/freshproof-contracts",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Логи и трейсы",
+      "type": "link",
+      "url": "/d/freshproof-logs",
+      "includeVars": true,
+      "keepTime": true
+    }
+  ]
+}

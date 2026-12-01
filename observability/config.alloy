@@ -1,0 +1,88 @@
+logging {
+  level = "info"
+}
+
+prometheus.scrape "app" {
+  targets = [{"__address__" = "app:8080", "job" = "freshproof"}]
+  metrics_path = "/actuator/prometheus"
+  scrape_interval = "5s"
+  scrape_timeout = "4s"
+  forward_to = [prometheus.remote_write.mimir.receiver]
+}
+
+prometheus.scrape "stack" {
+  targets = [
+    {"__address__" = "loki:3100", "job" = "loki"},
+    {"__address__" = "mimir:9009", "job" = "mimir"},
+    {"__address__" = "tempo:3200", "job" = "tempo"},
+    {"__address__" = "localhost:12345", "job" = "alloy"},
+  ]
+  scrape_interval = "15s"
+  forward_to = [prometheus.remote_write.mimir.receiver]
+}
+
+prometheus.remote_write "mimir" {
+  endpoint {
+    url = "http://mimir:9009/api/v1/push"
+  }
+}
+
+local.file_match "app" {
+  path_targets = [{"__path__" = "/var/log/freshproof/freshproof.json", "service_name" = "freshproof", "job" = "freshproof"}]
+}
+
+loki.source.file "app" {
+  targets = local.file_match.app.targets
+  forward_to = [loki.process.app.receiver]
+}
+
+loki.process "app" {
+  stage.json {
+    expressions = { level = "level" }
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+
+otelcol.receiver.otlp "app" {
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    traces = [otelcol.processor.memory_limiter.app.input]
+  }
+}
+
+otelcol.processor.memory_limiter "app" {
+  check_interval = "1s"
+  limit = "64MiB"
+  spike_limit = "16MiB"
+  output {
+    traces = [otelcol.processor.batch.app.input]
+  }
+}
+
+otelcol.processor.batch "app" {
+  timeout = "1s"
+  send_batch_size = 128
+  output {
+    traces = [otelcol.exporter.otlp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlp "tempo" {
+  client {
+    endpoint = "tempo:4317"
+    tls {
+      insecure = true
+    }
+  }
+}

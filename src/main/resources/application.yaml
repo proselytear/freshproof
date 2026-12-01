@@ -1,6 +1,8 @@
 server:
   address: 127.0.0.1
 spring:
+  application:
+    name: freshproof
   output:
     ansi:
       enabled: never
@@ -39,6 +41,17 @@ spring:
     listener:
       ack-mode: manual_immediate
 management:
+  tracing:
+    enabled: false
+  metrics:
+    tags:
+      application: freshproof
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        canon_command_duration: true
+        canon_fallback_duration: true
+        guard_lock_wait: true
   endpoints:
     web:
       exposure:

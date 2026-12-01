@@ -1,0 +1,144 @@
+{
+  "uid": "freshproof-logs",
+  "title": "freshproof - Логи и трейсы",
+  "description": "Учебный freshproof. Значения [замер этого запуска], настройки [параметр стенда].",
+  "schemaVersion": 39,
+  "version": 2,
+  "editable": false,
+  "tags": [
+    "freshproof"
+  ],
+  "timezone": "browser",
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "От лога конкретного чтения к трейсу",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 5
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Откройте лог, разверните поля и выберите TraceID. В Tempo есть обратный переход в Loki. JSON хранит person, revision и path в message; traceId не является индексной меткой Loki. HTTP и Kafka наблюдаются автоматически. Фоновые и явно созданные потоки могут иметь отдельный контекст."
+      },
+      "id": 1
+    },
+    {
+      "type": "logs",
+      "title": "Чтения карточки",
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 11
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "freshproof-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service_name=\"freshproof\"} |= \"read person=\"",
+          "queryType": "range",
+          "legendFormat": "Чтения карточки"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      },
+      "id": 2
+    },
+    {
+      "type": "logs",
+      "title": "PENDING с отдельными причинами",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 11
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "freshproof-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service_name=\"freshproof\"} |= \"path=pending\"",
+          "queryType": "range",
+          "legendFormat": "PENDING с отдельными причинами"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      },
+      "id": 3
+    },
+    {
+      "type": "table",
+      "title": "Трейсы приложения: TraceQL",
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "freshproof-tempo"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "query": "{ resource.service.name = \"freshproof\" }",
+          "limit": 20,
+          "tableType": "traces"
+        }
+      ],
+      "options": {
+        "showHeader": true
+      },
+      "id": 4
+    }
+  ],
+  "links": [
+    {
+      "title": "Обзор",
+      "type": "link",
+      "url": "/d/freshproof-overview",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Контракты",
+      "type": "link",
+      "url": "/d/freshproof-contracts",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Логи и трейсы",
+      "type": "link",
+      "url": "/d/freshproof-logs",
+      "includeVars": true,
+      "keepTime": true
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+# Numeric settings are stand parameters. Demo Clock does not change telemetry timestamps.
+management:
+  tracing:
+    enabled: true
+    sampling:
+      probability: 1.0
+  otlp:
+    tracing:
+      endpoint: ${OTLP_TRACES_ENDPOINT:http://localhost:14318/v1/traces}
+      timeout: 2s
+logging:
+  file:
+    name: ${FRESHPROOF_LOG_DIR:build/telemetry}/freshproof.json
+  structured:
+    format:
+      file: logstash
+  logback:
+    rollingpolicy:
+      max-file-size: 10MB
+      max-history: 7
+      total-size-cap: 70MB
+spring:
+  kafka:
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true

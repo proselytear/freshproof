@@ -1,0 +1,42 @@
+multitenancy_enabled: false
+server:
+  http_listen_port: 9009
+  log_level: warn
+common:
+  storage:
+    backend: filesystem
+    filesystem:
+      dir: /data/objects
+blocks_storage:
+  backend: filesystem
+  filesystem:
+    dir: /data/blocks
+  tsdb:
+    dir: /data/tsdb
+  bucket_store:
+    sync_dir: /data/tsdb-sync
+ingester:
+  ring:
+    instance_addr: 127.0.0.1
+    replication_factor: 1
+    kvstore:
+      store: inmemory
+compactor:
+  data_dir: /data/compactor
+  sharding_ring:
+    kvstore:
+      store: inmemory
+store_gateway:
+  sharding_ring:
+    replication_factor: 1
+    kvstore:
+      store: inmemory
+ruler_storage:
+  backend: filesystem
+  filesystem:
+    dir: /data/rules
+limits:
+  compactor_blocks_retention_period: 1d
+  max_global_series_per_user: 100000
+usage_stats:
+  enabled: false

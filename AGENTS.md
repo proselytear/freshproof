@@ -4,6 +4,11 @@
 
 ## Команды
 
+Полный контейнерный стенд: `make up`, `make demo ID=S03`, `make check`, `make reports`, `make down`.
+`make check` использует Python, запускает сценарии и проверяет метрики в Mimir, JSON-логи в Loki, связанный трейс в Tempo и provisioning Grafana.
+Локальная разработка: `make dev`; перед сменой режима остановить контейнерное приложение.
+Конфигурации и дашборды: `observability/`. Доступ к Docker socket для Alloy не используется.
+
 Нужен JDK 21 [параметр стенда], `JAVA_HOME` указывает на него.
 
 ```bash
@@ -45,3 +50,11 @@ SQL миграций: `src/main/resources/db/migration`. Lua: `src/main/resource
 <!-- postman-cli:installation:start -->
 Postman CLI is installed on this device, and can be used for API Engineering work.
 <!-- postman-cli:installation:end -->
+
+## Телеметрия
+
+- Профиль observability включает tracing и JSON-файл логов; в обычных профилях tracing выключен.
+- HTTP и Kafka наблюдаются через Micrometer. Не объявлять весь граф асинхронных работ одним трейсом без проверки контекста.
+- person, revision, command_id и traceId не превращать в индексные метки Loki или Prometheus. Они остаются в логах и трейсах.
+- Пустые панели не подменять нулем. PENDING по причинам отображать раздельно.
+- Все порты публиковать на localhost. Версии образов закреплять и проверять реальным запуском.
