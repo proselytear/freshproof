@@ -42,6 +42,10 @@ class ScenarioIntegrationTest {
     @Test void S05() { assertThat(scenarios.run("S05")).contains("обязательства обнаруживают пропуск"); }
     @Test void S06() { assertThat(scenarios.run("S06")).contains("обе политики проверены"); }
     @Test void S07() { assertThat(scenarios.run("S07")).contains("все пути соблюдают токен"); }
+    @Test void S08() { assertThat(scenarios.run("S08")).contains("by-card нарушил"); }
+    @Test void S09() {
+        for(int i=0;i<Integer.getInteger("race.repetitions",1);i++) assertThat(scenarios.run("S09")).contains("guard проверен в обоих порядках");
+    }
     @Test void tokenNeverReturnsOlderUnderParallelLoad() throws Exception {
         scenarios.run("S07");
         try(var workers=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {

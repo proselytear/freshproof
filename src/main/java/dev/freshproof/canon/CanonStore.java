@@ -21,6 +21,7 @@ public class CanonStore {
     private final Clock clock;
     private final Json json;
     public volatile String run = UUID.randomUUID().toString();
+    public volatile long terminationLockWaitNanos;
     public CanonStore(JdbcTemplate jdbc, TransactionTemplate tx, Clock clock, Json json) {
         this.jdbc = jdbc; this.tx = tx; this.clock = clock; this.json = json;
     }
@@ -40,7 +41,10 @@ public class CanonStore {
     public ChangeEvent change(long id, String field, String value) {
         return tx.execute(t -> {
             // Same lock order as guard: employment before person. Serializes every source update.
+            if(field.equals("status")) jdbc.execute("SET LOCAL application_name = 'freshproof-termination'");
+            long lockStart=System.nanoTime();
             jdbc.queryForObject("SELECT status FROM canon.employment WHERE person_id=? FOR UPDATE", String.class, id);
+            if(field.equals("status")) terminationLockWaitNanos=System.nanoTime()-lockStart;
             String table = switch (field) { case "phone" -> "contact"; case "department" -> "assignment"; case "status" -> "employment"; case "category" -> "supplier_fact"; default -> throw new IllegalArgumentException("Unknown field"); };
             jdbc.update("UPDATE canon." + table + " SET " + field + "=? WHERE person_id=?", value, id);
             jdbc.update("UPDATE canon.person SET revision=revision+1, accepted_at=? WHERE person_id=?", Timestamp.from(clock.instant()), id);

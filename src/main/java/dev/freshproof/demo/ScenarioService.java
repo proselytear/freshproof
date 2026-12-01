@@ -8,6 +8,7 @@ import dev.freshproof.outbox.*;
 import dev.freshproof.projection.ProjectionStore;
 import dev.freshproof.obligation.Obligations;
 import dev.freshproof.token.*;
+import dev.freshproof.guard.TripGuard;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import java.time.*;
@@ -29,20 +30,22 @@ public class ScenarioService {
     final Obligations obligations;
     final TokenService tokens;
     final TokenReads reads;
+    final TripGuard guard;
     public ScenarioService(CanonStore canon, ProjectionStore projection, CardCache cache, CardReader reader,
-                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads) {
+                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads, TripGuard guard) {
         this.canon=canon; this.projection=projection; this.cache=cache; this.reader=reader; this.relay=relay;
         this.consumer=consumer; this.modes=modes; this.faults=faults; this.gate=gate; this.clock=(LabClock)clock;
         this.obligations=obligations;
         this.tokens=tokens;this.reads=reads;
+        this.guard=guard;
     }
-    public List<String> list() { return List.of("S01","S02","S03","S05","S06","S07"); }
+    public List<String> list() { return List.of("S01","S02","S03","S05","S06","S07","S08","S09"); }
     public synchronized String run(String id) {
         if (id.equals("all")) { StringBuilder b=new StringBuilder(); list().forEach(s -> b.append(run(s)).append('\n')); return b.toString(); }
         try {
             reset();
             var report = new ScenarioReport(id,"Верить нельзя проверить");
-            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
+            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); case "S08" -> s08(report); case "S09" -> s09(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
             return report.save();
         } finally { gate.releaseAll(); faults.reset(); modes.reset(); modes.automatic=true; }
     }
@@ -220,5 +223,57 @@ public class ScenarioService {
         }
         gate.release("consumer.before-apply"); consumer.awaitSeq(edit.seq());
         r.outcome("все пути соблюдают токен", "версия не ниже требуемой; неизвестное остается PENDING с отдельной причиной");
+    }
+    void s08(ScenarioReport r) {
+        bootstrap(42,41,"ACTIVE","продажи"); Card card=reader.read(42); String token=tokens.issue(card);
+        change(42,"status","TERMINATED");
+        var answer=reads.read(42,token); r.check(answer.card().revision()==41 && canon.read(42).revision()==42,"token satisfied before termination projection");
+        modes.approve="by-card"; var result=guard.approve(42,1,"by-card");
+        r.check(result.status().equals("APPROVED") && canon.read(42).status().equals("TERMINATED"),"unsafe command by card");
+        r.parameter("Канон: версия 42 TERMINATED. Карточка: версия 41 ACTIVE. Токен: не старее 41.");
+        r.line("Токен выполнен. Floor цел. Команда by-card записала APPROVED. Проблема воспроизведена.");
+        modes.approve="guard"; r.check(guard.approve(42,2,"guard").status().equals("REJECTED"),"guard rejects terminated");
+        r.outcome("обещание токена выполнено, by-card нарушил условие команды", "токен задает нижнюю границу версии; отсутствие более поздних изменений он не обещает");
+    }
+    void awaitTerminationBlocked() {
+        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+        while(System.nanoTime()<end) {
+            if(Boolean.TRUE.equals(canon.jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name='freshproof-termination' AND cardinality(pg_blocking_pids(pid))>0)",Boolean.class))) return;
+            Thread.onSpinWait();
+        }
+        throw new IllegalStateException("Termination did not reach PostgreSQL lock wait");
+    }
+    void s09(ScenarioReport r) {
+        bootstrap(42,41,"ACTIVE","продажи"); modes.approve="check-then-act";
+        gate.hold("approve.after-check"); var unsafe=CompletableFuture.supplyAsync(() -> guard.approve(42,1,"unsafe"));
+        gate.awaitReached("approve.after-check"); change(42,"status","TERMINATED"); gate.release("approve.after-check");
+        r.check(unsafe.join().status().equals("APPROVED"),"check then act race");
+        r.parameter("t1  команда прочитала ACTIVE в каноне; t2 увольнение зафиксировано; t3 записано APPROVED.");
+        r.line("Check-then-act: проблема воспроизведена.");
+        modes.approve="guard"; r.check(guard.approve(42,2,"termination-first").status().equals("REJECTED"),"termination first");
+        r.line("Guard: увольнение первым, REJECTED.");
+        reset(); bootstrap(42,41,"ACTIVE","продажи");
+        gate.hold("approve.after-check"); var approved=CompletableFuture.supplyAsync(() -> guard.approve(42,3,"command-first"));
+        gate.awaitReached("approve.after-check");
+        var termination=CompletableFuture.supplyAsync(() -> change(42,"status","TERMINATED"));
+        awaitTerminationBlocked(); r.check(!termination.isDone(),"termination waiting for employment lock");
+        gate.release("approve.after-check"); var decision=approved.join(); termination.join();
+        r.check(decision.status().equals("APPROVED") && decision.decision().basisRevision()==41,"command first linearizes before termination");
+        r.measured("Guard: команда первой, APPROVED. Увольнение ожидало блокировку "+TimeUnit.NANOSECONDS.toMicros(canon.terminationLockWaitNanos)+" мкс.");
+        r.check(guard.approve(42,3,"command-first").decision().equals(decision.decision()),"idempotent repeat");
+        r.check(canon.jdbc.queryForObject("SELECT count(*) FROM canon.decision WHERE command_id='command-first'",Long.class)==1,"single decision");
+        r.check(canon.jdbc.queryForObject("SELECT count(*) FROM canon.outbox WHERE event_type='TRIP'",Long.class)==1,"transactional action outbox");
+        relay.flush(); r.line("Повтор command_id вернул прежнее решение. Действие записано в outbox, имитатор выполнил его после фиксации.");
+        reset(); bootstrap(42,41,"ACTIVE","продажи");
+        gate.hold("approve.after-check.share-a"); gate.hold("approve.after-check.share-b");
+        var a=CompletableFuture.supplyAsync(() -> guard.approve(42,4,"share-a",true)); gate.awaitReached("approve.after-check.share-a");
+        var b=CompletableFuture.supplyAsync(() -> guard.approve(42,5,"share-b",true)); gate.awaitReached("approve.after-check.share-b");
+        termination=CompletableFuture.supplyAsync(() -> change(42,"status","TERMINATED")); awaitTerminationBlocked();
+        gate.release("approve.after-check.share-a"); r.check(a.join().status().equals("APPROVED"),"first shared guard");
+        r.check(!termination.isDone(),"second shared lock still held"); gate.release("approve.after-check.share-b");
+        r.check(b.join().status().equals("APPROVED"),"second shared guard"); termination.join();
+        r.line("FOR SHARE: обе команды дошли до решения одновременно. Увольнение дождалось обеих блокировок.");
+        faults.canonUnavailable=true; r.check(guard.approve(42,6,"unavailable").decision()==null,"unavailable means no execution");
+        r.outcome("guard проверен в обоих порядках", "проверка и запись решения в одной транзакции; внешнее действие выполняется после фиксации");
     }
 }
