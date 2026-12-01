@@ -27,6 +27,9 @@ class ScenarioIntegrationTest {
     }
     @Autowired ScenarioService scenarios;
     @Autowired TestRestTemplate http;
+    @Autowired dev.freshproof.canon.CanonStore canon;
+    @Autowired dev.freshproof.token.TokenService tokens;
+    @Autowired dev.freshproof.token.TokenReads reads;
     @Test void S01() {
         assertThat(scenarios.run("S01")).contains("итог: версия доехала");
         assertThat(http.getForObject("/persons/42",String.class)).contains("\"revision\":41");
@@ -38,4 +41,20 @@ class ScenarioIntegrationTest {
     }
     @Test void S05() { assertThat(scenarios.run("S05")).contains("обязательства обнаруживают пропуск"); }
     @Test void S06() { assertThat(scenarios.run("S06")).contains("обе политики проверены"); }
+    @Test void S07() { assertThat(scenarios.run("S07")).contains("все пути соблюдают токен"); }
+    @Test void tokenNeverReturnsOlderUnderParallelLoad() throws Exception {
+        scenarios.run("S07");
+        try(var workers=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var requests=new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for(int i=0;i<200;i++) {
+                var accepted=canon.change(42,"phone","+1-202-555-0142").facts();
+                requests.add(workers.submit(() -> {
+                var reply=reads.read(42,tokens.issue(accepted));
+                if(reply.card()!=null) assertThat(reply.card().revision()).isGreaterThanOrEqualTo(accepted.revision());
+                else assertThat(reply.status()).isEqualTo("PENDING");
+                }));
+            }
+            for(var request:requests) request.get(30,java.util.concurrent.TimeUnit.SECONDS);
+        }
+    }
 }

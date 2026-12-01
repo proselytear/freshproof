@@ -10,5 +10,6 @@ public class Faults {
     public final Set<Long> fail = ConcurrentHashMap.newKeySet();
     public volatile boolean mapperBug, canonUnavailable, keyOrdering;
     public volatile long canonDelayMs;
-    public void reset() { skip.clear(); fail.clear(); mapperBug = false; canonUnavailable = false; keyOrdering = false; canonDelayMs = 0; }
+    public volatile long cacheDelayMs;
+    public void reset() { skip.clear(); fail.clear(); mapperBug = false; canonUnavailable = false; keyOrdering = false; canonDelayMs = 0; cacheDelayMs=0; }
 }

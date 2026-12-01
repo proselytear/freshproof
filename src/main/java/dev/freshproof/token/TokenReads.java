@@ -1,0 +1,83 @@
+package dev.freshproof.token;
+
+import dev.freshproof.canon.*;
+import dev.freshproof.cache.CardCache;
+import dev.freshproof.projection.ProjectionStore;
+import dev.freshproof.demo.*;
+import dev.freshproof.budget.CanonBudget;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.core.env.Environment;
+import jakarta.annotation.PreDestroy;
+import java.util.concurrent.*;
+
+@Service
+public class TokenReads {
+    public record Reply(String status,String reason,Card card,String path,long remainingMs) {}
+    private final TokenService tokens;
+    private final CardCache cache;
+    private final ProjectionStore projection;
+    private final JdbcTemplate fallback;
+    private final Modes modes;
+    private final Faults faults;
+    private final DemoGate gate;
+    private final CanonBudget budget;
+    private final MeterRegistry metrics;
+    private final long timeout, reserve;
+    private final ExecutorService executor=Executors.newVirtualThreadPerTaskExecutor();
+    public TokenReads(TokenService tokens,CardCache cache,ProjectionStore projection,@Qualifier("fallbackJdbc") JdbcTemplate fallback,
+                      Modes modes,Faults faults,DemoGate gate,CanonBudget budget,MeterRegistry metrics,Environment env) {
+        this.tokens=tokens;this.cache=cache;this.projection=projection;this.fallback=fallback;this.modes=modes;this.faults=faults;this.gate=gate;this.budget=budget;this.metrics=metrics;
+        timeout=env.getProperty("freshproof.read.deadline-ms",Long.class,300L); reserve=env.getProperty("freshproof.read.canon-reserve-ms",Long.class,100L);
+    }
+    private boolean eligible(Card c,TokenService.Claims need) { return c!=null && c.epoch().equals(need.epoch()) && c.revision()>=need.minPersonRevision(); }
+    private Reply ok(Card c,String path,Deadline d) { metrics.counter("token_read_completed","path",path).increment(); return new Reply("OK",null,c,path,d.remainingMs()); }
+    private Reply pending(String reason,Deadline d) { metrics.counter("token_read_pending","reason",reason).increment(); return new Reply("PENDING",reason,null,"pending",d.remainingMs()); }
+    public Reply read(long id,String token) {
+        Deadline deadline=new Deadline(timeout);
+        var need=tokens.validate(token,id);
+        try {
+            if(modes.readPolicy.equals("canon-first") || modes.readPolicy.equals("canon-always")) return canon(id,need,deadline);
+            Card c=deadline.call(executor,() -> { delay(faults.cacheDelayMs); return cache.get(id); });
+            if(eligible(c,need)) return ok(c,"cache",deadline);
+            if(modes.readPolicy.equals("cache-only")) return pending("condition_not_met",deadline);
+            c=deadline.call(executor,() -> projection.read(id));
+            if(eligible(c,need)) { publish(c); return ok(c,"projection",deadline); }
+            gate.reach("token.before-wait");
+            while(deadline.remainingMs()>reserve) {
+                c=deadline.call(executor,() -> projection.read(id));
+                if(eligible(c,need)) { publish(c); return ok(c,"wait",deadline); }
+                projection.awaitChange(Math.min(10,Math.max(1,deadline.remainingMs()-reserve)));
+            }
+            return canon(id,need,deadline);
+        } catch(Exception e) { return pending("verification_unavailable",deadline); }
+    }
+    private void publish(Card c) { cache.raiseFloor(c.person(),c.revision()); cache.publish(c); }
+    private Reply canon(long id,TokenService.Claims need,Deadline deadline) {
+        if(deadline.remainingMs()==0) return pending("verification_unavailable",deadline);
+        AutoCloseable permit=budget.tryAcquire();
+        if(permit==null) return pending("verification_unavailable",deadline);
+        try(permit) {
+            Card c=deadline.call(executor,() -> {
+                if(faults.canonUnavailable) throw new IllegalStateException("canon unavailable");
+                delay(faults.canonDelayMs); gate.reach("canon.before-read");
+                TransactionTemplate tx=new TransactionTemplate(new DataSourceTransactionManager(fallback.getDataSource()));
+                return tx.execute(t -> {
+                    long left=deadline.remainingMs(); if(left<=0) throw new IllegalStateException("deadline");
+                    fallback.execute("SET LOCAL statement_timeout = "+left);
+                    return CanonStore.readFrom(fallback,id);
+                });
+            });
+            return eligible(c,need)?ok(c,"canon",deadline):pending("condition_not_met",deadline);
+        } catch(Exception e) { return pending("verification_unavailable",deadline); }
+    }
+    /** Simulated service latency. Ordering in race scenarios uses DemoGate exclusively. */
+    public static void delay(long millis) throws Exception {
+        if(millis>0) new CompletableFuture<Void>().completeAsync(() -> null,CompletableFuture.delayedExecutor(millis,TimeUnit.MILLISECONDS)).get();
+    }
+    @PreDestroy void close() { executor.shutdownNow(); }
+}

@@ -7,6 +7,7 @@ import dev.freshproof.consumer.PersonConsumer;
 import dev.freshproof.outbox.*;
 import dev.freshproof.projection.ProjectionStore;
 import dev.freshproof.obligation.Obligations;
+import dev.freshproof.token.*;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import java.time.*;
@@ -26,19 +27,22 @@ public class ScenarioService {
     final DemoGate gate;
     final LabClock clock;
     final Obligations obligations;
+    final TokenService tokens;
+    final TokenReads reads;
     public ScenarioService(CanonStore canon, ProjectionStore projection, CardCache cache, CardReader reader,
-                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations) {
+                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads) {
         this.canon=canon; this.projection=projection; this.cache=cache; this.reader=reader; this.relay=relay;
         this.consumer=consumer; this.modes=modes; this.faults=faults; this.gate=gate; this.clock=(LabClock)clock;
         this.obligations=obligations;
+        this.tokens=tokens;this.reads=reads;
     }
-    public List<String> list() { return List.of("S01","S02","S03","S05","S06"); }
+    public List<String> list() { return List.of("S01","S02","S03","S05","S06","S07"); }
     public synchronized String run(String id) {
         if (id.equals("all")) { StringBuilder b=new StringBuilder(); list().forEach(s -> b.append(run(s)).append('\n')); return b.toString(); }
         try {
             reset();
             var report = new ScenarioReport(id,"Верить нельзя проверить");
-            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S05" -> s05(report); case "S06" -> s06(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
+            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
             return report.save();
         } finally { gate.releaseAll(); faults.reset(); modes.reset(); modes.automatic=true; }
     }
@@ -178,5 +182,43 @@ public class ScenarioService {
             }
         }
         r.outcome("обе политики проверены", "полные снимки допускают перекрытие; зависимые операции требуют порядка по ключу; DLT подтверждением не является");
+    }
+    void tokenResult(ScenarioReport r,TokenReads.Reply reply,String expected) {
+        r.check(reply.path().equals(expected),"token path "+expected+" actual "+reply);
+        r.check(reply.card()==null || reply.card().revision()>=41,"never below token");
+        r.measured("Путь "+reply.path()+", исход "+reply.status()+", причина "+reply.reason()+", остаток от общего дедлайна: "+reply.remainingMs()+" мс");
+    }
+    void s07(ScenarioReport r) {
+        bootstrap(42,40,"ACTIVE","продажи"); reader.read(42);
+        ChangeEvent edit=change(42,"phone","+1-202-555-0141"); String token=tokens.issue(edit.facts());
+        r.parameter("PATCH: версия 40 -> версия 41. Дедлайн всей цепочки 300 мс.");
+        r.line("Токен: person, scope=full-card, epoch, minPersonRevision, audience, подпись HMAC.");
+        r.check(reader.read(42).revision()==40,"read own write problem");
+        r.parameter("GET без токена вернул версию 40. Проблема воспроизведена.");
+        deliver(edit); reader.read(42); tokenResult(r,reads.read(42,token),"cache");
+        cache.invalidate(42); tokenResult(r,reads.read(42,token),"projection");
+        reset(); bootstrap(42,40,"ACTIVE","продажи"); reader.read(42); edit=change(42,"phone","+1-202-555-0141"); token=tokens.issue(edit.facts());
+        gate.hold("token.before-wait"); String waitingToken=token;
+        var request=CompletableFuture.supplyAsync(() -> reads.read(42,waitingToken));
+        gate.awaitReached("token.before-wait"); deliver(edit); gate.release("token.before-wait");
+        tokenResult(r,request.join(),"wait");
+        reset(); bootstrap(42,40,"ACTIVE","продажи"); reader.read(42); edit=change(42,"phone","+1-202-555-0141"); token=tokens.issue(edit.facts());
+        gate.hold("consumer.before-apply"); relay.flush(); gate.awaitReached("consumer.before-apply");
+        tokenResult(r,reads.read(42,token),"canon");
+        r.check(projection.read(42).revision()==40 && cache.get(42).revision()==40,"canon fallback does not publish");
+        faults.canonUnavailable=true;
+        TokenReads.Reply unavailable=reads.read(42,token); tokenResult(r,unavailable,"pending");
+        r.check(unavailable.reason().equals("verification_unavailable"),"unavailable reason");
+        faults.canonUnavailable=false;
+        String future=tokens.issue(new TokenService.Claims(42,"full-card",canon.run,42,"person-api"));
+        TokenReads.Reply unmet=reads.read(42,future); r.check(unmet.reason().equals("condition_not_met"),"unmet reason"); tokenResult(r,unmet,"pending");
+        faults.cacheDelayMs=80; TokenReads.Reply slow=reads.read(42,token); tokenResult(r,slow,"canon");
+        r.check(slow.remainingMs()<220,"one shared deadline"); faults.cacheDelayMs=0;
+        for(var bad:List.of(new TokenService.Claims(43,"full-card",canon.run,41,"person-api"),new TokenService.Claims(42,"full-card","old-epoch",41,"person-api"))) {
+            boolean rejected=false; try { reads.read(42,tokens.issue(bad)); } catch(IllegalArgumentException e) { rejected=true; }
+            r.check(rejected,"wrong person/epoch rejected");
+        }
+        gate.release("consumer.before-apply"); consumer.awaitSeq(edit.seq());
+        r.outcome("все пути соблюдают токен", "версия не ниже требуемой; неизвестное остается PENDING с отдельной причиной");
     }
 }
