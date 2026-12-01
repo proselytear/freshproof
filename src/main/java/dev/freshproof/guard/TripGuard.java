@@ -4,6 +4,7 @@ import dev.freshproof.canon.*;
 import dev.freshproof.api.CardReader;
 import dev.freshproof.config.Json;
 import dev.freshproof.demo.*;
+import dev.freshproof.budget.CanonWork;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -24,8 +25,10 @@ public class TripGuard {
     private final Clock clock;
     private final Json json;
     private final MeterRegistry metrics;
-    public TripGuard(CanonStore canon,CardReader reader,TransactionTemplate tx,DemoGate gate,Modes modes,Faults faults,Clock clock,Json json,MeterRegistry metrics) {
+    private final CanonWork work;
+    public TripGuard(CanonStore canon,CardReader reader,TransactionTemplate tx,DemoGate gate,Modes modes,Faults faults,Clock clock,Json json,MeterRegistry metrics,CanonWork work) {
         this.canon=canon;this.reader=reader;this.tx=tx;this.gate=gate;this.modes=modes;this.faults=faults;this.clock=clock;this.json=json;this.metrics=metrics;
+        this.work=work;
     }
     public Decision find(String commandId) {
         var rows=canon.jdbc.query("SELECT * FROM canon.decision WHERE command_id=?",(r,n) -> {
@@ -37,7 +40,7 @@ public class TripGuard {
     public Reply approve(long person,long trip,String commandId) { return approve(person,trip,commandId,false); }
     public Reply approve(long person,long trip,String commandId,boolean shared) {
         long start=System.nanoTime();
-        try {
+        try(var slot=work.enter(true,2000)) {
             if(faults.canonUnavailable) return unavailable();
             if(modes.approve.equals("guard")) return tx.execute(t -> {
                 // Idempotency serializes only repeated command IDs, including concurrent retries.
@@ -60,6 +63,7 @@ public class TripGuard {
                 return existing==null?record(person,trip,commandId,basis,"NOT_VERIFIED"):existing(existing,person,trip);
             });
         } catch(org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException e) { return unavailable(); }
+        catch(Exception e) { if(e instanceof IllegalArgumentException invalid) throw invalid; return unavailable(); }
         finally { metrics.timer("canon_command_duration").record(System.nanoTime()-start,java.util.concurrent.TimeUnit.NANOSECONDS); }
     }
     private Reply existing(Decision d,long person,long trip) {

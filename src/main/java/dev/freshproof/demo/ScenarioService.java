@@ -9,6 +9,8 @@ import dev.freshproof.projection.ProjectionStore;
 import dev.freshproof.obligation.Obligations;
 import dev.freshproof.token.*;
 import dev.freshproof.guard.TripGuard;
+import dev.freshproof.budget.*;
+import org.springframework.core.env.Environment;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import java.time.*;
@@ -31,26 +33,31 @@ public class ScenarioService {
     final TokenService tokens;
     final TokenReads reads;
     final TripGuard guard;
+    final CanonBudget budget;
+    final CanonWork work;
+    final double scale;
     public ScenarioService(CanonStore canon, ProjectionStore projection, CardCache cache, CardReader reader,
-                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads, TripGuard guard) {
+                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads, TripGuard guard,CanonBudget budget,CanonWork work,Environment env) {
         this.canon=canon; this.projection=projection; this.cache=cache; this.reader=reader; this.relay=relay;
         this.consumer=consumer; this.modes=modes; this.faults=faults; this.gate=gate; this.clock=(LabClock)clock;
         this.obligations=obligations;
         this.tokens=tokens;this.reads=reads;
         this.guard=guard;
+        this.budget=budget;this.work=work;this.scale=env.getProperty("freshproof.budget.scale",Double.class,0.1);
     }
-    public List<String> list() { return List.of("S01","S02","S03","S05","S06","S07","S08","S09"); }
+    public List<String> list() { return List.of("S01","S02","S03","S05","S06","S07","S08","S09","S11","S12"); }
     public synchronized String run(String id) {
         if (id.equals("all")) { StringBuilder b=new StringBuilder(); list().forEach(s -> b.append(run(s)).append('\n')); return b.toString(); }
         try {
             reset();
             var report = new ScenarioReport(id,"Верить нельзя проверить");
-            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); case "S08" -> s08(report); case "S09" -> s09(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
+            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); case "S08" -> s08(report); case "S09" -> s09(report); case "S11" -> s11(report); case "S12" -> s12(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
             return report.save();
         } finally { gate.releaseAll(); faults.reset(); modes.reset(); modes.automatic=true; }
     }
     void reset() {
         modes.automatic=false; gate.releaseAll();
+        budget.awaitIdle(); work.reset(); budget.reset();
         synchronized (relay) {
             canon.run=UUID.randomUUID().toString();
             canon.jdbc.execute("TRUNCATE canon.person,canon.employment,canon.assignment,canon.contact,canon.supplier_fact,canon.outbox,canon.delivery_obligation,canon.trip,canon.decision,canon.source_watermark,canon.blocked_key,canon.parked_event,canon.discrepancy,projection.person_card CASCADE");
@@ -275,5 +282,96 @@ public class ScenarioService {
         r.line("FOR SHARE: обе команды дошли до решения одновременно. Увольнение дождалось обеих блокировок.");
         faults.canonUnavailable=true; r.check(guard.approve(42,6,"unavailable").decision()==null,"unavailable means no execution");
         r.outcome("guard проверен в обоих порядках", "проверка и запись решения в одной транзакции; внешнее действие выполняется после фиксации");
+    }
+    void contention(ScenarioReport r,String mode) {
+        reset(); bootstrap(42,41,"ACTIVE","продажи");
+        budget.configure(20,2); modes.budget=mode; modes.readPolicy="canon-first"; faults.contention=true;
+        String token=tokens.issue(canon.read(42)); gate.hold("canon.before-read");
+        List<CompletableFuture<TokenReads.Reply>> requests=new ArrayList<>();
+        for(int i=0;i<3;i++) requests.add(CompletableFuture.supplyAsync(() -> reads.read(42,token)));
+        work.awaitActive(mode.equals("none")?3:2);
+        long start=System.nanoTime(); var command=CompletableFuture.supplyAsync(() -> guard.approve(42,1,"load-command"));
+        if(mode.equals("none")) {
+            work.awaitCommandWaiting(); r.check(!command.isDone(),"unbounded fallback consumes shared resource");
+            r.line("none: резервные чтения заняли общий ресурс. Команда ожидает.");
+        } else {
+            r.check(command.join().status().equals("APPROVED"),"command reserve available");
+            r.line("rate-and-bulkhead: сверх бюджета PENDING сразу; резерв общего ресурса доступен команде.");
+        }
+        gate.release("canon.before-read"); r.check(command.join().status().equals("APPROVED"),"command finished");
+        r.measured(mode+": время команды "+TimeUnit.NANOSECONDS.toMicros(System.nanoTime()-start)+" мкс; пик резервных чтений "+budget.peak());
+        requests.forEach(CompletableFuture::join); budget.awaitIdle();
+    }
+    void loadProbe(ScenarioReport r,String mode,int missesInTen) {
+        reset(); modes.budget=mode; int count=Math.max(10,(int)Math.round(1000*scale)); int rate=Math.max(1,(int)Math.round(200*scale));
+        budget.configure(rate,Math.max(1,(int)Math.ceil(rate*0.1)));
+        ChangeEvent last=null;
+        for(int i=0;i<count;i++) { canon.seed(1000+i,39,"ACTIVE","продажи"); last=change(1000+i,"phone","+1-202-555-0140"); }
+        deliver(last);
+        for(int i=0;i<count;i++) reader.read(1000+i);
+        List<String> issued=new ArrayList<>();
+        int projectionGroup=missesInTen*6/10;
+        for(int i=0;i<count;i++) {
+            ChangeEvent edit=change(1000+i,"phone","+1-202-555-0141");
+            if(i%10>=10-missesInTen+projectionGroup) faults.skip.add(edit.seq());
+            issued.add(tokens.issue(edit.facts())); last=edit;
+        }
+        deliver(last);
+        for(int i=0;i<count;i++) if(i%10<10-missesInTen) reader.read(1000+i);
+        long started=System.nanoTime();
+        List<CompletableFuture<TokenReads.Reply>> futures=new ArrayList<>();
+        try(var scheduler=Executors.newScheduledThreadPool(2)) {
+            for(int i=0;i<count;i++) {
+                final int index=i; var f=new CompletableFuture<TokenReads.Reply>();futures.add(f);
+                scheduler.schedule(() -> CompletableFuture.runAsync(() -> {
+                    try { f.complete(reads.read(1000+index,issued.get(index))); } catch(Throwable e) { f.completeExceptionally(e); }
+                }),i*1_000_000_000L/count,TimeUnit.NANOSECONDS);
+            }
+            CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
+        }
+        double seconds=(System.nanoTime()-started)/1e9;
+        long misses=futures.stream().map(CompletableFuture::join).filter(x -> !x.path().equals("cache")).count();
+        long projected=futures.stream().map(CompletableFuture::join).filter(x -> x.path().equals("projection") || x.path().equals("wait")).count();
+        long pending=futures.stream().map(CompletableFuture::join).filter(x -> x.status().equals("PENDING")).count();
+        double u=(double)misses/count,l=misses==0?0:(double)projected/misses;
+        r.parameter("Генератор: scale="+scale+", q="+count+" RPS, C="+rate+" RPS, режим "+mode);
+        r.measured(String.format(Locale.ROOT,"u=%.3f, l=%.3f, резервных чтений=%d, измеренная частота=%.2f RPS, PENDING=%d, длительность=%.3f с",u,l,budget.admitted,budget.admitted/seconds,pending,seconds));
+        r.calculated(String.format(Locale.ROOT,"q*u*(1-l)=%.2f RPS при целевом q; при измеренном q: %.2f RPS",count*u*(1-l),count/seconds*u*(1-l)));
+        for(var f:futures) { var x=f.join();r.check(x.card()==null || x.card().revision()>=41,"load respects token"); }
+        if(mode.equals("rate-and-bulkhead")) r.check(budget.peak()<=Math.max(1,(int)Math.ceil(rate*0.1)),"bounded load");
+    }
+    void s11(ScenarioReport r) {
+        r.parameter("q=1000 RPS, C=200 RPS. Нагрузка=q*u*(1-l), предел u=C/(q*(1-l)).");
+        for(double l:new double[]{0,0.6,0}) {
+            double limit=200.0/(1000*(1-l)); r.calculated(String.format(Locale.ROOT,"l=%.0f %%, предел u=%.0f %%",l*100,limit*100));
+            r.check(Math.abs(limit-(l==0?0.2:0.5))<1e-9,"slide limits");
+        }
+        loadProbe(r,"none",5); loadProbe(r,"none",10); loadProbe(r,"rate-and-bulkhead",10);
+        r.parameter("Учебная модель общего ресурса канона: 3 места; bulkhead резервных чтений: 2. Задержка управляется точкой паузы.");
+        contention(r,"none"); contention(r,"rate-and-bulkhead");
+        r.outcome("нагрузка и резерв проверены", "модель задает цену резервного чтения; измеренные скорости относятся к этому стенду");
+    }
+    void s12(ScenarioReport r) {
+        bootstrap(42,40,"ACTIVE","продажи"); reader.read(42);
+        String need=tokens.issue(new TokenService.Claims(42,"full-card",canon.run,41,"person-api")); modes.readPolicy="canon-first";
+        faults.canonUnavailable=true; var unavailable=reads.read(42,need);
+        faults.canonUnavailable=false; var unmet=reads.read(42,need);
+        r.check(unavailable.reason().equals("verification_unavailable") && unmet.reason().equals("condition_not_met"),"distinct outcomes");
+        r.line("Источник не ответил: verification_unavailable. Источник ответил версией ниже токена: condition_not_met. Счетчики разделены меткой reason.");
+        deliver(change(42,"phone","+1-202-555-0141")); Card card=reader.read(42); String token=tokens.issue(card);
+        faults.canonUnavailable=true; modes.readPolicy="projection-then-canon";
+        r.check(guard.approve(42,1,"unavailable-command").decision()==null,"command not performed");
+        r.check(reads.read(42,token).card().revision()==41,"own write can be read without canon");
+        r.line("Голосование: карточка ACTIVE удовлетворяет токену. Канон не ответил. Своя правка читается, командировка не подтверждается.");
+        modes.readPolicy="canon-first"; budget.configure(1,1);
+        AutoCloseable occupied=budget.tryAcquire(); var overload=reads.read(42,token);
+        try { occupied.close(); } catch(Exception e) { throw new IllegalStateException(e); }
+        r.check(overload.status().equals("PENDING") && overload.reason().equals("verification_unavailable"),"no queue over budget");
+        r.line("Политика перегрузки:");
+        r.line("команда | отказ, действие не выполнено");
+        r.line("чтение с токеном | нужная версия или PENDING");
+        r.line("чтение без токена | ответ с версией и acceptedAt");
+        r.check(reader.read(42).acceptedAt()!=null,"ordinary read has time");
+        r.outcome("исходы и политика разделены", "свидетельство проверяется для выбранного действия; неизвестное не становится подтвержденным");
     }
 }

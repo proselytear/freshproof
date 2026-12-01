@@ -11,5 +11,6 @@ public class Faults {
     public volatile boolean mapperBug, canonUnavailable, keyOrdering;
     public volatile long canonDelayMs;
     public volatile long cacheDelayMs;
-    public void reset() { skip.clear(); fail.clear(); mapperBug = false; canonUnavailable = false; keyOrdering = false; canonDelayMs = 0; cacheDelayMs=0; }
+    public volatile boolean contention;
+    public void reset() { skip.clear(); fail.clear(); mapperBug = false; canonUnavailable = false; keyOrdering = false; canonDelayMs = 0; cacheDelayMs=0; contention=false; }
 }

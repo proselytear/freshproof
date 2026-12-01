@@ -26,6 +26,7 @@ public class CardCache {
     private final DefaultRedisScript<Long> publish = script("publishIfEligible", Long.class);
     private final DefaultRedisScript<List> get = script("guardedGet", List.class);
     private final ScheduledExecutorService invalidator=Executors.newSingleThreadScheduledExecutor();
+    private final Set<Long> known=ConcurrentHashMap.newKeySet();
     private volatile CompletableFuture<Void> secondDeletion=CompletableFuture.completedFuture(null);
     public CardCache(StringRedisTemplate redis, Json json, Modes modes, MeterRegistry metrics, Environment env) {
         this.redis=redis; this.json=json; this.modes=modes; this.metrics=metrics;
@@ -37,8 +38,8 @@ public class CardCache {
     private static <T> DefaultRedisScript<T> script(String name, Class<T> type) {
         DefaultRedisScript<T> s=new DefaultRedisScript<>(); s.setLocation(new ClassPathResource("lua/"+name+".lua")); s.setResultType(type); return s;
     }
-    public String valueKey(long id) { return "{person:"+id+"}:value"; }
-    public String floorKey(long id) { return "{person:"+id+"}:floor"; }
+    public String valueKey(long id) { known.add(id); return "{person:"+id+"}:value"; }
+    public String floorKey(long id) { known.add(id); return "{person:"+id+"}:floor"; }
     public Card get(long id) {
         if(modes.cache.equals("floor")) {
             List<?> result=redis.execute(get,List.of(valueKey(id),floorKey(id)));
@@ -77,6 +78,6 @@ public class CardCache {
     }
     public void awaitSecondDeletion() { secondDeletion.join(); }
     public void invalidate(long id) { redis.delete(valueKey(id)); }
-    public void reset() { for (long id : new long[]{42,77,43,44}) { invalidate(id); redis.delete(floorKey(id)); } }
+    public void reset() { awaitSecondDeletion(); for (long id : Set.copyOf(known)) { invalidate(id); redis.delete(floorKey(id)); } known.clear(); }
     @PreDestroy void close() { invalidator.shutdownNow(); }
 }

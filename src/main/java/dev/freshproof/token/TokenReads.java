@@ -5,6 +5,7 @@ import dev.freshproof.cache.CardCache;
 import dev.freshproof.projection.ProjectionStore;
 import dev.freshproof.demo.*;
 import dev.freshproof.budget.CanonBudget;
+import dev.freshproof.budget.CanonWork;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -28,11 +29,13 @@ public class TokenReads {
     private final CanonBudget budget;
     private final MeterRegistry metrics;
     private final long timeout, reserve;
+    private final CanonWork work;
     private final ExecutorService executor=Executors.newVirtualThreadPerTaskExecutor();
     public TokenReads(TokenService tokens,CardCache cache,ProjectionStore projection,@Qualifier("fallbackJdbc") JdbcTemplate fallback,
-                      Modes modes,Faults faults,DemoGate gate,CanonBudget budget,MeterRegistry metrics,Environment env) {
+                      Modes modes,Faults faults,DemoGate gate,CanonBudget budget,MeterRegistry metrics,Environment env,CanonWork work) {
         this.tokens=tokens;this.cache=cache;this.projection=projection;this.fallback=fallback;this.modes=modes;this.faults=faults;this.gate=gate;this.budget=budget;this.metrics=metrics;
         timeout=env.getProperty("freshproof.read.deadline-ms",Long.class,300L); reserve=env.getProperty("freshproof.read.canon-reserve-ms",Long.class,100L);
+        this.work=work;
     }
     private boolean eligible(Card c,TokenService.Claims need) { return c!=null && c.epoch().equals(need.epoch()) && c.revision()>=need.minPersonRevision(); }
     private Reply ok(Card c,String path,Deadline d) { metrics.counter("token_read_completed","path",path).increment(); return new Reply("OK",null,c,path,d.remainingMs()); }
@@ -61,8 +64,12 @@ public class TokenReads {
         if(deadline.remainingMs()==0) return pending("verification_unavailable",deadline);
         AutoCloseable permit=budget.tryAcquire();
         if(permit==null) return pending("verification_unavailable",deadline);
-        try(permit) {
+        java.util.concurrent.atomic.AtomicBoolean started=new java.util.concurrent.atomic.AtomicBoolean();
+        long began=System.nanoTime();
+        try {
             Card c=deadline.call(executor,() -> {
+                started.set(true);
+                try(permit;var slot=work.enter(false,deadline.remainingMs())) {
                 if(faults.canonUnavailable) throw new IllegalStateException("canon unavailable");
                 delay(faults.canonDelayMs); gate.reach("canon.before-read");
                 TransactionTemplate tx=new TransactionTemplate(new DataSourceTransactionManager(fallback.getDataSource()));
@@ -71,9 +78,13 @@ public class TokenReads {
                     fallback.execute("SET LOCAL statement_timeout = "+left);
                     return CanonStore.readFrom(fallback,id);
                 });
+                }
             });
             return eligible(c,need)?ok(c,"canon",deadline):pending("condition_not_met",deadline);
-        } catch(Exception e) { return pending("verification_unavailable",deadline); }
+        } catch(Exception e) {
+            if(!started.get()) try { permit.close(); } catch(Exception ignored) { }
+            return pending("verification_unavailable",deadline);
+        } finally { metrics.timer("canon_fallback_duration").record(System.nanoTime()-began,TimeUnit.NANOSECONDS); }
     }
     /** Simulated service latency. Ordering in race scenarios uses DemoGate exclusively. */
     public static void delay(long millis) throws Exception {
