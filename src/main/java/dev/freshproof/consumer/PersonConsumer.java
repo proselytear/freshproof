@@ -23,6 +23,7 @@ public class PersonConsumer {
     private final DemoGate gate;
     public final Map<Long, ChangeEvent> received = new ConcurrentHashMap<>();
     public volatile long position;
+    public volatile long consumedOffset;
     public PersonConsumer(Json json, CanonStore canon, ProjectionStore projection, CardMapper mapper, CardCache cache, DemoGate gate) {
         this.json=json; this.canon=canon; this.projection=projection; this.mapper=mapper; this.cache=cache; this.gate=gate;
     }
@@ -43,10 +44,11 @@ public class PersonConsumer {
             var card = mapper.map(event.facts());
             projection.apply(card,event.seq());
             cache.afterApply(card);
-            received.put(event.seq(), event);
-            position = event.seq();
-            synchronized (this) { notifyAll(); }
         }
         ack.acknowledge();
+        if(event.run().equals(canon.run)) {
+            consumedOffset=record.offset()+1; position=event.seq(); received.put(event.seq(),event);
+            synchronized(this) { notifyAll(); }
+        }
     }
 }

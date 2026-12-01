@@ -16,7 +16,16 @@ public class CardReader {
         Card card=cache.get(id); if (card != null) return card;
         card=projection.read(id);
         gate.reach("loader.after-projection-read");
-        if (card != null) cache.publish(card);
+        if (card != null) {
+            cache.raiseFloor(id,card.revision());
+            if(!cache.publish(card)) {
+                Card current=cache.get(id);
+                if(current != null) return current;
+                current=projection.read(id);
+                if(current != null) { cache.raiseFloor(id,current.revision()); cache.publish(current); }
+                return current;
+            }
+        }
         return card;
     }
 }

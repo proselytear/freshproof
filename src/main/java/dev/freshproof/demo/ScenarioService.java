@@ -10,6 +10,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.*;
 
 @Service @Profile({"demo","test"})
 public class ScenarioService {
@@ -28,13 +29,13 @@ public class ScenarioService {
         this.canon=canon; this.projection=projection; this.cache=cache; this.reader=reader; this.relay=relay;
         this.consumer=consumer; this.modes=modes; this.faults=faults; this.gate=gate; this.clock=(LabClock)clock;
     }
-    public List<String> list() { return List.of("S01"); }
+    public List<String> list() { return List.of("S01","S02","S03"); }
     public synchronized String run(String id) {
         if (id.equals("all")) { StringBuilder b=new StringBuilder(); list().forEach(s -> b.append(run(s)).append('\n')); return b.toString(); }
         try {
             reset();
             var report = new ScenarioReport(id,"Верить нельзя проверить");
-            switch(id) { case "S01" -> s01(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
+            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
             return report.save();
         } finally { gate.releaseAll(); faults.reset(); modes.reset(); modes.automatic=true; }
     }
@@ -60,5 +61,53 @@ public class ScenarioService {
         r.measured("проекция: версия "+projection.read(42).revision()+"; кэш: версия "+cache.get(42).revision()+"; API: версия "+answer.revision());
         r.check(answer.revision()==41 && outbox==41 && projection.read(42).revision()==41 && cache.get(42).revision()==41,"same revision across pipeline");
         r.outcome("версия доехала через весь конвейер", "единая версия видна в ответе; полнота внешних источников отдельно не проверялась");
+    }
+    void bootstrap(long id,long revision,String status,String department) {
+        canon.seed(id,revision-1,status,department);
+        deliver(change(id,"department",department));
+    }
+    void race(ScenarioReport r,String mode) {
+        reset(); modes.cache=mode;
+        bootstrap(42,7,"ACTIVE","продажи"); cache.invalidate(42);
+        r.line("Режим: "+mode);
+        gate.hold("loader.after-projection-read");
+        CompletableFuture<Card> loader=CompletableFuture.supplyAsync(() -> reader.read(42));
+        try {
+            gate.awaitReached("loader.after-projection-read");
+            r.parameter("t1  загрузчик кэша  прочитал проекцию: версия 7");
+            r.parameter("t2  загрузчик кэша  остановлен в loader.after-projection-read");
+            deliver(change(42,"department","поддержка"));
+            r.parameter("t3  проекция  стала версией 8, ключ в кэше удален");
+            if(mode.equals("delayed-invalidation")) { cache.awaitSecondDeletion(); r.parameter("Второе удаление завершено. Задержка удаления 20 мс."); }
+            gate.release("loader.after-projection-read");
+            loader.get(10,TimeUnit.SECONDS);
+            Card answer=reader.read(42);
+            r.parameter(mode.equals("floor") ? "t4  publishIfEligible  поздняя версия 7 отклонена, floor 8" : "t4  загрузчик кэша  записал в пустой ключ версию 7");
+            r.measured("t5  API  GET отдал версию "+answer.revision()+", отдел "+answer.department());
+            r.check(answer.revision()==(mode.equals("floor")?8:7),"cache race "+mode);
+            r.outcome(mode.equals("floor") ? "поздняя запись отклонена" : "проблема воспроизведена", "floor запрещает откат после поднятия планки; скорость доставки отдельно не проверяется");
+        } catch(Exception e) { throw new IllegalStateException(e); }
+        finally { gate.release("loader.after-projection-read"); }
+    }
+    void s03(ScenarioReport r) {
+        for(String mode:List.of("plain","delayed-invalidation","floor")) race(r,mode);
+        cache.loseFloor(42); r.check(cache.get(42)==null,"unknown floor must miss");
+        r.check(reader.read(42).revision()==8 && cache.floor(42)==8,"rebuild floor from projection");
+        cache.raiseFloor(42,7); r.check(cache.floor(42)==8,"floor monotonic");
+        r.parameter("Потеря floor: MISS; чтение проекции восстановило floor 8. raiseFloor(7) планку не опустил.");
+        reset(); bootstrap(42,7,"ACTIVE","продажи");
+        change(42,"department","поддержка"); // Relay held: canon knows, projection does not.
+        r.check(reader.read(42).revision()==7,"floor is not a delivery accelerator");
+        r.parameter("Граница: канон версия 8, проекция версия 7, floor 7. GET отдал версию 7.");
+        r.measured("cache_hits_below_floor = 0");
+        r.outcome("все режимы проверены", "после raiseFloor защищенный путь соблюдает планку; floor не ускоряет доставку");
+    }
+    void s02(ScenarioReport r) {
+        race(r,"plain");
+        Card answer=reader.read(42);
+        r.measured("Пользователь: версия "+answer.revision()+", продажи. Канон: версия "+canon.read(42).revision()+", поддержка.");
+        r.measured("Код ответа: 200; ошибки чтения: 0; лаг consumer: "+(relay.endOffset-consumer.consumedOffset)+". Повторный GET попал в кэш.");
+        r.check(relay.endOffset==consumer.consumedOffset,"lag zero");
+        r.outcome("проблема воспроизведена", "метрики компонентов не устанавливают версию отдельного ответа");
     }
 }

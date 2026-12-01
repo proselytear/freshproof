@@ -31,4 +31,9 @@ class ScenarioIntegrationTest {
         assertThat(scenarios.run("S01")).contains("итог: версия доехала");
         assertThat(http.getForObject("/persons/42",String.class)).contains("\"revision\":41");
     }
+    @Test void S02() { assertThat(scenarios.run("S02")).contains("проблема воспроизведена"); }
+    @Test void S03() {
+        for(int i=0;i<Integer.getInteger("race.repetitions",1);i++)
+            assertThat(scenarios.run("S03")).contains("все режимы проверены");
+    }
 }
