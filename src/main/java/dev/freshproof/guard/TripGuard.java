@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.time.*;
 import java.sql.Timestamp;
+import org.springframework.core.env.Environment;
 
 @Service
 public class TripGuard {
@@ -26,9 +27,11 @@ public class TripGuard {
     private final Json json;
     private final MeterRegistry metrics;
     private final CanonWork work;
-    public TripGuard(CanonStore canon,CardReader reader,TransactionTemplate tx,DemoGate gate,Modes modes,Faults faults,Clock clock,Json json,MeterRegistry metrics,CanonWork work) {
+    private final long maxWatermarkAge;
+    public TripGuard(CanonStore canon,CardReader reader,TransactionTemplate tx,DemoGate gate,Modes modes,Faults faults,Clock clock,Json json,MeterRegistry metrics,CanonWork work,Environment env) {
         this.canon=canon;this.reader=reader;this.tx=tx;this.gate=gate;this.modes=modes;this.faults=faults;this.clock=clock;this.json=json;this.metrics=metrics;
         this.work=work;
+        this.maxWatermarkAge=env.getProperty("freshproof.external.max-age-seconds",Long.class,30L);
     }
     public Decision find(String commandId) {
         var rows=canon.jdbc.query("SELECT * FROM canon.decision WHERE command_id=?",(r,n) -> {
@@ -72,13 +75,19 @@ public class TripGuard {
     }
     private Reply unavailable() { metrics.counter("guard_decisions","result","verification_unavailable").increment(); return new Reply("UNAVAILABLE","verification_unavailable",null); }
     private Reply record(long person,long trip,String commandId,Card basis,String contract) {
+        Instant completeUpTo=null;
+        if(modes.watermark.equals("required")) {
+            var marks=canon.jdbc.queryForList("SELECT complete_up_to FROM canon.source_watermark WHERE source='employment'",Timestamp.class);
+            if(marks.isEmpty() || Duration.between(marks.getFirst().toInstant(),clock.instant()).compareTo(Duration.ofSeconds(maxWatermarkAge))>0 || marks.getFirst().toInstant().isAfter(clock.instant())) return unavailable();
+            completeUpTo=marks.getFirst().toInstant();
+        }
         String result=basis.status().equals("ACTIVE")?"APPROVED":"REJECTED";
         canon.jdbc.update("INSERT INTO canon.trip VALUES (?,?) ON CONFLICT DO NOTHING",trip,person);
-        Decision d=new Decision(commandId,person,trip,result,basis.revision(),clock.instant(),basis.acceptedAt(),contract,"NOT_CLAIMED",null,false);
+        Decision d=new Decision(commandId,person,trip,result,basis.revision(),clock.instant(),basis.acceptedAt(),contract,completeUpTo==null?"NOT_CLAIMED":"CLAIMED_UP_TO",completeUpTo,false);
         canon.jdbc.update("""
-            INSERT INTO canon.decision(command_id,person_id,trip_id,result,basis_revision,decided_at,basis_accepted_at,contract,external_completeness)
-            VALUES (?,?,?,?,?,?,?,?,?)
-            """,commandId,person,trip,result,basis.revision(),Timestamp.from(d.decidedAt()),Timestamp.from(basis.acceptedAt()),contract,d.externalCompleteness());
+            INSERT INTO canon.decision(command_id,person_id,trip_id,result,basis_revision,decided_at,basis_accepted_at,contract,external_completeness,source_complete_up_to)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+            """,commandId,person,trip,result,basis.revision(),Timestamp.from(d.decidedAt()),Timestamp.from(basis.acceptedAt()),contract,d.externalCompleteness(),completeUpTo==null?null:Timestamp.from(completeUpTo));
         if(result.equals("APPROVED")) canon.jdbc.update("INSERT INTO canon.outbox(person_id,revision,payload,event_type) VALUES (?,?,?,'TRIP')",person,basis.revision(),json.write(d));
         metrics.counter("guard_decisions","result",result.equals("APPROVED")?"approved":"condition_not_met").increment();
         return new Reply(result,result.equals("REJECTED")?"condition_not_met":null,d);

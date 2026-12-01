@@ -48,6 +48,7 @@ class ScenarioIntegrationTest {
         for(int i=0;i<Integer.getInteger("race.repetitions",1);i++) assertThat(scenarios.run("S09")).contains("guard проверен в обоих порядках");
     }
     @Test void S11() { assertThat(scenarios.run("S11")).contains("нагрузка и резерв проверены"); }
+    @Test void S10() { assertThat(scenarios.run("S10")).contains("полнота источника выделена отдельно"); }
     @Test void S12() { assertThat(scenarios.run("S12")).contains("исходы и политика разделены"); }
     @Test void tokenNeverReturnsOlderUnderParallelLoad() throws Exception {
         scenarios.run("S07");

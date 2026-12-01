@@ -12,6 +12,7 @@ import dev.freshproof.guard.TripGuard;
 import dev.freshproof.budget.*;
 import org.springframework.core.env.Environment;
 import dev.freshproof.reconcile.Reconciler;
+import dev.freshproof.external.ExternalSource;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import java.time.*;
@@ -39,8 +40,9 @@ public class ScenarioService {
     final double scale;
     final Reconciler reconciler;
     final int reconcileRows;
+    final ExternalSource external;
     public ScenarioService(CanonStore canon, ProjectionStore projection, CardCache cache, CardReader reader,
-                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads, TripGuard guard,CanonBudget budget,CanonWork work,Environment env,Reconciler reconciler) {
+                           OutboxRelay relay, PersonConsumer consumer, Modes modes, Faults faults, DemoGate gate, Clock clock, Obligations obligations, TokenService tokens, TokenReads reads, TripGuard guard,CanonBudget budget,CanonWork work,Environment env,Reconciler reconciler,ExternalSource external) {
         this.canon=canon; this.projection=projection; this.cache=cache; this.reader=reader; this.relay=relay;
         this.consumer=consumer; this.modes=modes; this.faults=faults; this.gate=gate; this.clock=(LabClock)clock;
         this.obligations=obligations;
@@ -48,20 +50,22 @@ public class ScenarioService {
         this.guard=guard;
         this.budget=budget;this.work=work;this.scale=env.getProperty("freshproof.budget.scale",Double.class,0.1);
         this.reconciler=reconciler;this.reconcileRows=env.getProperty("freshproof.reconcile.rows",Integer.class,100000);
+        this.external=external;
     }
-    public List<String> list() { return List.of("S01","S02","S03","S04","S05","S06","S07","S08","S09","S11","S12"); }
+    public List<String> list() { return List.of("S01","S02","S03","S04","S05","S06","S07","S08","S09","S10","S11","S12"); }
     public synchronized String run(String id) {
         if (id.equals("all")) { StringBuilder b=new StringBuilder(); list().forEach(s -> b.append(run(s)).append('\n')); return b.toString(); }
         try {
             reset();
             var report = new ScenarioReport(id,"Верить нельзя проверить");
-            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S04" -> s04(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); case "S08" -> s08(report); case "S09" -> s09(report); case "S11" -> s11(report); case "S12" -> s12(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
+            switch(id) { case "S01" -> s01(report); case "S02" -> s02(report); case "S03" -> s03(report); case "S04" -> s04(report); case "S05" -> s05(report); case "S06" -> s06(report); case "S07" -> s07(report); case "S08" -> s08(report); case "S09" -> s09(report); case "S10" -> s10(report); case "S11" -> s11(report); case "S12" -> s12(report); default -> throw new IllegalArgumentException("Unknown scenario: "+id); }
             return report.save();
         } finally { gate.releaseAll(); faults.reset(); modes.reset(); modes.automatic=true; }
     }
     void reset() {
         modes.automatic=false; gate.releaseAll();
         budget.awaitIdle(); work.reset(); budget.reset();
+        external.reset();
         synchronized (relay) {
             canon.run=UUID.randomUUID().toString();
             canon.jdbc.execute("TRUNCATE canon.person,canon.employment,canon.assignment,canon.contact,canon.supplier_fact,canon.outbox,canon.delivery_obligation,canon.trip,canon.decision,canon.source_watermark,canon.blocked_key,canon.parked_event,canon.discrepancy,projection.person_card CASCADE");
@@ -404,5 +408,27 @@ public class ScenarioService {
         r.parameter("Объем стенда: "+reconcileRows+" карточек. Начальный снимок загружен consumer пакетно; транспорт в замер обхода не включен.");
         r.measured(String.format(Locale.ROOT,"Прочитано %d строк; длительность %.3f с; скорость %.0f строк/с",summary.reads(),summary.nanos()/1e9,summary.reads()/(summary.nanos()/1e9)));
         r.outcome("независимое правило обнаружило общий дефект", "сверка проверяет содержимое на равной версии; цена обхода измерена отдельно от доставки");
+    }
+    void s10(ScenarioReport r) {
+        bootstrap(42,41,"ACTIVE","продажи");
+        canon.seed(43,40,"ACTIVE","продажи"); canon.seed(44,40,"ACTIVE","продажи");
+        external.terminate(43,Duration.ZERO); external.terminate(44,Duration.ZERO); external.deliverDue();
+        external.terminate(42,Duration.ofMinutes(3));
+        clock.advance(Duration.ofMinutes(2)); var reply=guard.approve(42,1,"external-delay");
+        r.check(reply.status().equals("APPROVED") && reply.decision().basisRevision()==41 && reply.decision().contract().equals("CONTRACT_MET") && reply.decision().externalCompleteness().equals("NOT_CLAIMED"),"canon contract without external completeness");
+        r.parameter("Время стенда, искусственный сдвиг: 17:30 событие; 17:32 guard записал APPROVED; канон версия 41 ACTIVE.");
+        r.line("Два признака решения: CONTRACT_MET; EXTERNAL_COMPLETENESS_NOT_CLAIMED (external_completeness=NOT_CLAIMED).");
+        r.measured("Получены все номера до "+external.delivered+". У поставщика уже существует событие "+external.supplied+". Последовательность полученных номеров полноту не доказывает.");
+        clock.advance(Duration.ofMinutes(1)); external.deliverDue();
+        r.check(canon.read(42).revision()==42 && canon.read(42).status().equals("TERMINATED") && guard.find("external-delay").needsReview(),"retrospective review");
+        r.parameter("17:33 событие дошло. Канон версия 42 TERMINATED. Решение помечено needs_review.");
+        reset(); bootstrap(42,41,"ACTIVE","продажи"); clock.advance(Duration.ofMinutes(2)); modes.watermark="required";
+        external.watermark(clock.instant().minusSeconds(10)); var fresh=guard.approve(42,2,"fresh-watermark");
+        r.check(fresh.status().equals("APPROVED") && fresh.decision().externalCompleteness().equals("CLAIMED_UP_TO") && fresh.decision().sourceCompleteUpTo()!=null,"fresh source completeness");
+        r.parameter("Свежая отметка: возраст 10 с при пределе 30 с. Решение хранит CLAIMED_UP_TO и source_complete_up_to.");
+        clock.advance(Duration.ofSeconds(31)); var stale=guard.approve(42,3,"stale-watermark");
+        r.check(stale.decision()==null && stale.reason().equals("verification_unavailable"),"stale source denies execution");
+        r.line("Отметка старше предела: verification_unavailable. Команда не выполнена.");
+        r.outcome("полнота источника выделена отдельно", "guard подтверждает состояние канона; полноту до времени подтверждает свидетельство поставщика");
     }
 }
