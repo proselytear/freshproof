@@ -45,10 +45,10 @@ public class TokenReads {
         Deadline deadline=new Deadline(timeout);
         var need=tokens.validate(token,id);
         try {
-            if(modes.readPolicy.equals("canon-first") || modes.readPolicy.equals("canon-always")) return canon(id,need,deadline);
+            if((modes.readPolicy == Modes.ReadPolicy.CANON_FIRST) || (modes.readPolicy == Modes.ReadPolicy.CANON_ALWAYS)) return canon(id,need,deadline);
             Card c=deadline.call(executor,() -> { delay(faults.cacheDelayMs); return cache.get(id); });
             if(eligible(c,need)) return ok(c,"cache",deadline);
-            if(modes.readPolicy.equals("cache-only")) return pending("condition_not_met",deadline,id);
+            if(modes.readPolicy == Modes.ReadPolicy.CACHE_ONLY) return pending("condition_not_met",deadline,id);
             c=deadline.call(executor,() -> projection.read(id));
             if(eligible(c,need)) { publish(c,deadline); return ok(c,"projection",deadline); }
             deadline.call(executor,() -> { gate.reach("token.before-wait");return null; });
@@ -60,7 +60,7 @@ public class TokenReads {
             return canon(id,need,deadline);
         } catch(Exception e) { return pending("verification_unavailable",deadline,id); }
     }
-    private void publish(Card c,Deadline d) throws Exception { d.call(executor,() -> { cache.raiseFloor(c.person(),c.revision()); cache.publish(c); return null; }); }
+    private void publish(Card c,Deadline d) throws Exception { d.call(executor,() -> { gate.reach("token.before-publish"); cache.publishProjection(c,d.remainingMs()); return null; }); }
     private Reply canon(long id,TokenService.Claims need,Deadline deadline) {
         if(deadline.remainingMs()==0) return pending("verification_unavailable",deadline,id);
         AutoCloseable permit=budget.tryAcquire();

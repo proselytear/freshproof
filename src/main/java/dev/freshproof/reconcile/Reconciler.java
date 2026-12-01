@@ -29,7 +29,7 @@ public class Reconciler {
     public Summary scan() {
         long start=System.nanoTime();
         List<Reference> references;
-        if(modes.reference.equals("same-mapper")) references=canon.jdbc.query(CanonStore.CARD_SQL.replace(" WHERE p.person_id=?",""),(r,n) -> {
+        if(modes.reference == Modes.ReferenceMode.SAME_MAPPER) references=canon.jdbc.query(CanonStore.CARD_SQL.replace(" WHERE p.person_id=?",""),(r,n) -> {
             var c=mapper.map(new Card(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getTimestamp(8).toInstant()));
             return new Reference(c.person(),c.revision(),c.status());
         });

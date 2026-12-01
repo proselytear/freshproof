@@ -45,7 +45,7 @@ public class TripGuard {
         long start=System.nanoTime();
         try(var slot=work.enter(true,2000)) {
             if(faults.canonUnavailable) return unavailable();
-            if(modes.approve.equals("guard")) return tx.execute(t -> {
+            if(modes.approve == Modes.ApproveMode.GUARD) return tx.execute(t -> {
                 // Idempotency serializes only repeated command IDs, including concurrent retries.
                 canon.jdbc.execute("SET LOCAL statement_timeout = 2000");
                 canon.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))",commandId);
@@ -58,7 +58,7 @@ public class TripGuard {
                 gate.reach("approve.after-check"); gate.reach("approve.after-check."+commandId);
                 return record(person,trip,commandId,basis,"CONTRACT_MET");
             });
-            Card basis=modes.approve.equals("by-card")?reader.read(person):canon.read(person);
+            Card basis=(modes.approve == Modes.ApproveMode.BY_CARD)?reader.read(person):canon.read(person);
             gate.reach("approve.after-check");
             return tx.execute(t -> {
                 canon.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))",commandId);
@@ -76,13 +76,15 @@ public class TripGuard {
     private Reply unavailable() { metrics.counter("guard_decisions","result","verification_unavailable").increment(); return new Reply("UNAVAILABLE","verification_unavailable",null); }
     private Reply record(long person,long trip,String commandId,Card basis,String contract) {
         Instant completeUpTo=null;
-        if(modes.watermark.equals("required")) {
+        if(modes.watermark == Modes.WatermarkMode.REQUIRED) {
             var marks=canon.jdbc.queryForList("SELECT complete_up_to FROM canon.source_watermark WHERE source='employment'",Timestamp.class);
             if(marks.isEmpty() || Duration.between(marks.getFirst().toInstant(),clock.instant()).compareTo(Duration.ofSeconds(maxWatermarkAge))>0 || marks.getFirst().toInstant().isAfter(clock.instant())) return unavailable();
             completeUpTo=marks.getFirst().toInstant();
         }
         String result=basis.status().equals("ACTIVE")?"APPROVED":"REJECTED";
         canon.jdbc.update("INSERT INTO canon.trip VALUES (?,?) ON CONFLICT DO NOTHING",trip,person);
+        Long owner = canon.jdbc.queryForObject("SELECT person_id FROM canon.trip WHERE trip_id=? FOR SHARE", Long.class, trip);
+        if (owner != person) return new Reply("CONFLICT", "trip_owner_conflict", null);
         Decision d=new Decision(commandId,person,trip,result,basis.revision(),clock.instant(),basis.acceptedAt(),contract,completeUpTo==null?"NOT_CLAIMED":"CLAIMED_UP_TO",completeUpTo,false);
         canon.jdbc.update("""
             INSERT INTO canon.decision(command_id,person_id,trip_id,result,basis_revision,decided_at,basis_accepted_at,contract,external_completeness,source_complete_up_to)

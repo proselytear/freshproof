@@ -30,8 +30,8 @@ public class CanonBudget {
     public synchronized int peak() { return peak; }
     public synchronized AutoCloseable tryAcquire() {
         if(System.nanoTime()-window>=1_000_000_000L) { window=System.nanoTime();used=0; }
-        boolean bounded=!modes.budget.equals("none");
-        if(bounded && (used>=rate || modes.budget.equals("rate-and-bulkhead") && inFlight>=concurrent)) {
+        boolean bounded=modes.budget != Modes.BudgetMode.NONE;
+        if(bounded && (used>=rate || modes.budget == Modes.BudgetMode.RATE_AND_BULKHEAD && inFlight>=concurrent)) {
             rejected++;metrics.counter("canon_fallback_rejected").increment();return null;
         }
         used++;inFlight++;peak=Math.max(peak,inFlight);admitted++;

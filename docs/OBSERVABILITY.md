@@ -14,9 +14,9 @@
 | `cache_floor_missing_total` | Потеря свидетельства о нижней границе | Причину потери ключа |
 | `cache_guarded_miss_total` | Значение отсутствует или ниже планки | Состояние канона |
 | `obligations_open`, `obligation_oldest_open_seconds` | Число и возраст ожидающих подтверждения | Версию отдельного GET |
-| `obligation_violated_total` | Наблюдатель нашел просроченное обязательство | Последующую починку; `violated_at` сохраняется при подтверждении |
+| `obligation_violated_total` | Просрочка впервые записана наблюдателем или поздним подтверждением после commit | Последующую починку; `violated_at` сохраняется при подтверждении |
 | `obligation_unconfirmed_total` | Применение завершилось DLT | Доставку: DLT обязательство не подтверждает |
-| `completed_frontier` | Границу по устойчиво видимым обязательствам, с фильтром txid | Плотную последовательность номеров outbox |
+| `completed_frontier` | Границу по видимым обязательствам при транзакционной сериализации выдачи номеров persons | Плотную последовательность номеров outbox |
 | `token_read_completed_total{path}` | Успех по пути cache, projection, wait или canon | Отсутствие изменений после версии токена |
 | `token_read_pending_total{reason}` | Отдельные причины condition_not_met и verification_unavailable | Успех; PENDING считается отдельно |
 | `canon_fallback_requests_total` | Допуски резервных чтений | Успешные ответы; допустившийся запрос может завершиться PENDING |

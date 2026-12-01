@@ -20,6 +20,7 @@ import java.util.Map;
 
 @Component
 public class PersonConsumer {
+    private final org.springframework.kafka.config.KafkaListenerEndpointRegistry listeners;
     private final Json json;
     private final CanonStore canon;
     private final ProjectionStore projection;
@@ -37,8 +38,8 @@ public class PersonConsumer {
     public volatile long consumedOffset;
     public final Object stateLock=new Object();
     public PersonConsumer(Json json, CanonStore canon, ProjectionStore projection, CardMapper mapper, CardCache cache, DemoGate gate,
-                          Faults faults, Modes modes, Obligations obligations, KafkaTemplate<String,String> kafka, TransactionTemplate tx) {
-        this.json=json; this.canon=canon; this.projection=projection; this.mapper=mapper; this.cache=cache; this.gate=gate;
+                          Faults faults, Modes modes, Obligations obligations, KafkaTemplate<String,String> kafka, TransactionTemplate tx, org.springframework.kafka.config.KafkaListenerEndpointRegistry listeners) {
+        this.listeners=listeners; this.json=json; this.canon=canon; this.projection=projection; this.mapper=mapper; this.cache=cache; this.gate=gate;
         this.faults=faults; this.modes=modes; this.obligations=obligations; this.kafka=kafka; this.tx=tx;
     }
     public synchronized void awaitSeq(long seq) {
@@ -50,7 +51,7 @@ public class PersonConsumer {
             catch(InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
         }
     }
-    @KafkaListener(topics="freshproof.persons")
+    @KafkaListener(id="persons", idIsGroup=false, topics="freshproof.persons")
     public void receive(ConsumerRecord<String,String> record, Acknowledgment ack) {
         ChangeEvent event = json.read(record.value(), ChangeEvent.class);
         gate.reach("consumer.before-apply");
@@ -91,12 +92,22 @@ public class PersonConsumer {
             if(faults.keyOrdering) tx.executeWithoutResult(t -> {
                 canon.jdbc.update("INSERT INTO canon.blocked_key VALUES (?) ON CONFLICT DO NOTHING",event.facts().person()); park(event);
             });
-            if(modes.onFailure.equals("stop")) {
+            if(modes.onFailure == Modes.FailurePolicy.STOP) {
+                pause();
                 gate.reach("consumer.stopped");
             }
             return;
         }
         apply(event);
+    }
+    public void pause() {
+        var container = listeners.getListenerContainer("persons");
+        container.getContainerProperties().setPauseImmediate(true);
+        container.pause();
+    }
+    public void resume() {
+        var container = listeners.getListenerContainer("persons");
+        if (container != null) container.resume();
     }
     public void unblock(long person) {
         tx.executeWithoutResult(t -> {

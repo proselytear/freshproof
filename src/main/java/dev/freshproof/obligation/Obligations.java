@@ -23,7 +23,7 @@ public class Obligations {
     public long frontier() {
         return canon.jdbc.queryForObject("""
             WITH eligible AS (SELECT * FROM canon.delivery_obligation
-              WHERE scope='persons' AND txid < pg_snapshot_xmin(pg_current_snapshot()))
+              WHERE scope='persons')
             SELECT COALESCE((SELECT min(seq)-1 FROM eligible WHERE status <> 'CONFIRMED'),
                             (SELECT max(seq) FROM eligible),0)
             """,Long.class);
@@ -34,14 +34,36 @@ public class Obligations {
     }
     @Scheduled(fixedDelay=200)
     public void observe() {
-        int n=canon.jdbc.update("UPDATE canon.delivery_obligation SET status='VIOLATED', violated_at=? WHERE status='OPEN' AND deadline_at < ?",Timestamp.from(clock.instant()),Timestamp.from(clock.instant()));
-        if(n>0) metrics.counter("obligation_violated").increment(n);
+        Timestamp now = Timestamp.from(clock.instant());
+        var newlyViolated = canon.jdbc.queryForList("""
+            UPDATE canon.delivery_obligation SET status='VIOLATED', violated_at=?
+            WHERE status='OPEN' AND violated_at IS NULL AND deadline_at < ? RETURNING seq
+            """, Long.class, now, now);
+        countAfterCommit(newlyViolated.size());
     }
     public void confirm(long person,long revision) {
-        canon.jdbc.update("""
-            UPDATE canon.delivery_obligation SET status='CONFIRMED',confirmed_at=?
-            WHERE entity_id=? AND revision<=? AND status<>'CONFIRMED'
-            """,Timestamp.from(clock.instant()),Long.toString(person),revision);
+        Timestamp now = Timestamp.from(clock.instant());
+        var violations = canon.jdbc.queryForList("""
+            WITH previous AS MATERIALIZED (
+              SELECT seq, violated_at IS NULL AND deadline_at < ? AS first_violation
+              FROM canon.delivery_obligation
+              WHERE scope='persons' AND entity_id=? AND revision<=? AND status<>'CONFIRMED'
+              FOR UPDATE
+            )
+            UPDATE canon.delivery_obligation o SET status='CONFIRMED', confirmed_at=?,
+              violated_at=CASE WHEN p.first_violation THEN ? ELSE o.violated_at END
+            FROM previous p WHERE o.seq=p.seq RETURNING p.first_violation
+            """, Boolean.class, now, Long.toString(person), revision, now, now);
+        countAfterCommit(violations.stream().filter(Boolean.TRUE::equals).count());
+    }
+    private void countAfterCommit(long count) {
+        if (count == 0) return;
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() { metrics.counter("obligation_violated").increment(count); }
+                });
+        } else metrics.counter("obligation_violated").increment(count);
     }
     public void unconfirmed(long seq) {
         canon.jdbc.update("UPDATE canon.delivery_obligation SET status='UNCONFIRMED',detail='DLT' WHERE seq=?",seq);

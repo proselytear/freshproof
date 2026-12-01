@@ -30,13 +30,14 @@ postman collection run postman/freshproof.postman_collection.json --no-report-ev
 
 `src/main/java/dev/freshproof`: canon, outbox, consumer, projection, cache, api, token, obligation, reconcile, guard, external, budget, demo, config.
 SQL миграций: `src/main/resources/db/migration`. Lua: `src/main/resources/lua`.
-Сценарии и проверки исходов: `demo/ScenarioService`. Те же методы вызывают интеграционные тесты и HTTP API.
+Координатор сценариев: `demo/ScenarioService`. Эксперимент гонки S03: `demo/CacheRaceExperiment`, общий HTTP-клиент: `demo/DemoHttpClient`. Те же методы вызывают интеграционные тесты и HTTP API.
 Отчеты: `build/reports/scenarios`. Контракты: `docs/contracts`. Матрица: `docs/COVERAGE.md`.
 
 ## Инварианты
 
-- Источник, единая версия, outbox и обязательство создаются одной транзакцией.
+- Источник, единая версия, outbox и обязательство создаются одной транзакцией. Выдача seq для persons сериализуется транзакционной advisory-блокировкой в CanonStore.
 - Проекцию пишет consumer, включая пакетную подготовку начального снимка для сверки.
+- Ремонт отсутствующего floor повторно читает проекцию под блокировкой ее строки. Обычный загрузчик публикует кандидата относительно существующего floor.
 - Все записи Redis проходят CardCache. Floor, публикация и чтение атомарны через Lua.
 - Consumer подтверждает обязательство после фиксации проекции и успешного raiseFloor.
 - Нет свидетельства - нет подтверждения. `verification_unavailable` и `condition_not_met` имеют разные значения и счетчики.

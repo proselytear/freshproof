@@ -42,3 +42,21 @@
 Проверка ссылок: `DocumentationTest.coverageReferencesExistingScenariosAndTests`.
 Поля и привязка всех предметных ендпоинтов: `DocumentationTest.contractsHaveEveryFieldAndCoverApiMethods`.
 Дополнительные проверки: `ScenarioIntegrationTest.tokenNeverReturnsOlderUnderParallelLoad`, `StandardProfileIntegrationTest.demoEndpointsAreAbsent`.
+
+## Регрессии после ревью
+
+Все перечисленные интеграционные проверки выполняются на PostgreSQL, Kafka и Redis через Testcontainers.
+
+| Поведение | Проверки |
+|---|---|
+| Потеря floor при позднем загрузчике и публикации с токеном | `ScenarioIntegrationTest.lostFloorRejectsDelayedSnapshot`, `ScenarioIntegrationTest.tokenPublicationRecoversFloorFromCurrentProjection` |
+| Конкурентный ремонт и отсутствующая проекция | `ScenarioIntegrationTest.concurrentFloorRecoveryAndMissingProjection`, `ScenarioIntegrationTest.floorRecoveryUsesTokenDeadlineWhileProjectionLocked` |
+| Порядок XID и seq, откат, пропуск от TRIP | `ScenarioIntegrationTest.completedFrontierRespectsInFlightTransactionVisibility` |
+| Позднее подтверждение, граница срока, повтор и откат счетчика | `ScenarioIntegrationTest.lateConfirmationRecordsViolationOnce`, `ScenarioIntegrationTest.observationAndDeadlineBoundaryDoNotDoubleCount` |
+| Пауза listener после ошибки и возобновление | `ScenarioIntegrationTest.stopPolicyBlocksFollowingRecordWithoutArmedGate` |
+| Сохранение состояния при ошибке id сценария | `ScenarioIntegrationTest.unknownScenarioPreservesEpochAndData` |
+| Последовательный и конкурентный конфликт владельцев | `ScenarioIntegrationTest.tripOwnerConflictReturns409WithoutAction`, `ScenarioIntegrationTest.concurrentTripOwnersKeepOneDecisionAndAction` |
+| Реальный HTTP при проверке инцидента и обработка отказов | `ScenarioIntegrationTest.incidentCheckTraversesHttp`, `IncidentCheckTest.httpAndDecodingFailuresClearPreviousSuccess` |
+| Реестр сценариев и матрица покрытия | `ScenarioIntegrationTest.coverageUsesRegisteredScenarios` |
+| Допустимые режимы и ошибочная конфигурация | `DocumentationTest.invalidModesFailDuringConfiguration`, `DocumentationTest.documentedModesAreAccepted` |
+| Измерения S03 с другими версиями и экранирование HTML | `DocumentationTest.comparisonRendersObservedVersionsAndEscapesHtml` |

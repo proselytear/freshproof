@@ -19,6 +19,7 @@ import java.time.Duration;
 public class CardCache {
     private final StringRedisTemplate redis;
     private final Json json;
+    private final dev.freshproof.projection.ProjectionStore projection;
     private final Modes modes;
     private final MeterRegistry metrics;
     private final long valueTtl, floorTtl;
@@ -26,11 +27,10 @@ public class CardCache {
     private final DefaultRedisScript<Long> publish = script("publishIfEligible", Long.class);
     private final DefaultRedisScript<List> get = script("guardedGet", List.class);
     private final ScheduledExecutorService invalidator=Executors.newSingleThreadScheduledExecutor();
-    private final Set<Long> known=ConcurrentHashMap.newKeySet();
     private final java.util.concurrent.atomic.AtomicLong belowFloor=new java.util.concurrent.atomic.AtomicLong();
     private volatile CompletableFuture<Void> secondDeletion=CompletableFuture.completedFuture(null);
-    public CardCache(StringRedisTemplate redis, Json json, Modes modes, MeterRegistry metrics, Environment env) {
-        this.redis=redis; this.json=json; this.modes=modes; this.metrics=metrics;
+    public CardCache(StringRedisTemplate redis, Json json, Modes modes, MeterRegistry metrics, Environment env, dev.freshproof.projection.ProjectionStore projection) {
+        this.projection=projection; this.redis=redis; this.json=json; this.modes=modes; this.metrics=metrics;
         valueTtl=env.getProperty("freshproof.cache.value-ttl",Long.class,60L);
         floorTtl=env.getProperty("freshproof.cache.floor-ttl",Long.class,86400L);
         if(floorTtl<=valueTtl) throw new IllegalArgumentException("floor TTL must exceed value TTL");
@@ -39,10 +39,10 @@ public class CardCache {
     private static <T> DefaultRedisScript<T> script(String name, Class<T> type) {
         DefaultRedisScript<T> s=new DefaultRedisScript<>(); s.setLocation(new ClassPathResource("lua/"+name+".lua")); s.setResultType(type); return s;
     }
-    public String valueKey(long id) { known.add(id); return "{person:"+id+"}:value"; }
-    public String floorKey(long id) { known.add(id); return "{person:"+id+"}:floor"; }
+    public String valueKey(long id) { return "{person:"+id+"}:value"; }
+    public String floorKey(long id) { return "{person:"+id+"}:floor"; }
     public Card get(long id) {
-        if(modes.cache.equals("floor")) {
+        if(modes.cache == Modes.CacheMode.FLOOR) {
             List<?> result=redis.execute(get,List.of(valueKey(id),floorKey(id)));
             long code=((Number)result.getFirst()).longValue();
             if(code != 1) {
@@ -57,16 +57,30 @@ public class CardCache {
         metrics.counter(payload == null ? "cache_misses" : "cache_hits").increment();
         return payload == null ? null : json.read(payload.toString(), Card.class);
     }
-    public boolean publish(Card card) {
-        if(modes.cache.equals("floor")) {
+    public enum Publication { PUBLISHED, REJECTED, FLOOR_MISSING }
+    public boolean publish(Card card) { return publishResult(card) == Publication.PUBLISHED; }
+    public Publication publishResult(Card card) {
+        if(modes.cache == Modes.CacheMode.FLOOR) {
             Long result=redis.execute(publish,List.of(valueKey(card.person()),floorKey(card.person())),Long.toString(card.revision()),json.write(card),Long.toString(valueTtl));
-            if(result == null || result != 1) { metrics.counter("cache_publish_rejected").increment(); return false; }
-            return true;
+            if (result == null) throw new IllegalStateException("Redis publication returned no result");
+            if (result == -1) return Publication.FLOOR_MISSING;
+            if (result != 1) { metrics.counter("cache_publish_rejected").increment(); return Publication.REJECTED; }
+            return Publication.PUBLISHED;
         }
         redis.opsForHash().put(valueKey(card.person()), "rev", Long.toString(card.revision()));
         redis.opsForHash().put(valueKey(card.person()), "payload", json.write(card));
         redis.expire(valueKey(card.person()), Duration.ofSeconds(valueTtl));
-        return true;
+        return Publication.PUBLISHED;
+    }
+    public Publication publishProjection(Card candidate, long timeoutMs) {
+        Publication result = publishResult(candidate);
+        if (result != Publication.FLOOR_MISSING) return result;
+        Card current = projection.withLockedCard(candidate.person(), timeoutMs, card -> {
+            raiseFloor(card.person(), card.revision());
+            publishResult(card);
+        });
+        // The caller must reread the recovered value. Its original snapshot may be old.
+        return current == null ? Publication.FLOOR_MISSING : Publication.REJECTED;
     }
     public void raiseFloor(long id, long revision) { redis.execute(raise,List.of(floorKey(id)),Long.toString(revision),Long.toString(floorTtl)); }
     public Long floor(long id) { String v=redis.opsForValue().get(floorKey(id)); return v == null ? null : Long.valueOf(v); }
@@ -75,7 +89,7 @@ public class CardCache {
     public void afterApply(Card card) {
         // Even teaching modes maintain the watermark for delivery obligations.
         raiseFloor(card.person(),card.revision()); invalidate(card.person());
-        if(modes.cache.equals("delayed-invalidation")) {
+        if(modes.cache == Modes.CacheMode.DELAYED_INVALIDATION) {
             var completion=new CompletableFuture<Void>(); secondDeletion=completion;
             invalidator.schedule(() -> { try { invalidate(card.person()); completion.complete(null); } catch(Throwable e) { completion.completeExceptionally(e); } },20,TimeUnit.MILLISECONDS);
         }
@@ -90,7 +104,6 @@ public class CardCache {
             cursor.forEachRemaining(keys::add);
         }
         if(!keys.isEmpty()) redis.delete(keys);
-        known.clear();
     }
     @PreDestroy void close() { invalidator.shutdownNow(); }
 }

@@ -11,6 +11,7 @@ import java.util.UUID;
 
 @Component
 public class CanonStore {
+    private static final long PERSONS_ORDER_LOCK = 71426001L;
     public static final String CARD_SQL = """
         SELECT p.person_id,p.revision,p.epoch,e.status,a.department,c.phone,s.category,p.accepted_at
         FROM canon.person p JOIN canon.employment e USING(person_id) JOIN canon.assignment a USING(person_id)
@@ -49,6 +50,8 @@ public class CanonStore {
             jdbc.update("UPDATE canon." + table + " SET " + field + "=? WHERE person_id=?", value, id);
             jdbc.update("UPDATE canon.person SET revision=revision+1, accepted_at=? WHERE person_id=?", Timestamp.from(clock.instant()), id);
             Card card = read(id);
+            // All persons obligations receive their sequence under this transaction lock.
+            jdbc.queryForList("SELECT pg_advisory_xact_lock(?)", PERSONS_ORDER_LOCK);
             long seq = jdbc.queryForObject("SELECT nextval('canon.outbox_seq')", Long.class);
             ChangeEvent event = new ChangeEvent(seq, run, card);
             jdbc.update("INSERT INTO canon.outbox(seq,person_id,revision,payload) VALUES (?,?,?,?)", seq,id,card.revision(),json.write(event));

@@ -18,8 +18,8 @@ public class FaultApi {
     public FaultApi(Faults faults,DemoGate gate,CardCache cache,PersonConsumer consumer,ExternalSource external) { this.faults=faults;this.gate=gate;this.cache=cache;this.consumer=consumer;this.external=external; }
     @PostMapping("/consumer/skip/{seq}") public void skip(@PathVariable long seq) { faults.skip.add(seq); }
     @PostMapping("/consumer/fail/{seq}") public void fail(@PathVariable long seq) { faults.fail.add(seq); }
-    @PostMapping("/consumer/stop") public void stop() { gate.hold("consumer.before-apply");gate.hold("consumer.stopped"); }
-    @PostMapping("/consumer/resume") public void resume() { gate.release("consumer.before-apply");gate.release("consumer.stopped"); }
+    @PostMapping("/consumer/stop") public void stop() { consumer.pause(); }
+    @PostMapping("/consumer/resume") public void resume() { gate.release("consumer.before-apply");gate.release("consumer.stopped");consumer.resume(); }
     @PostMapping("/consumer/unblock/{person}") public void unblock(@PathVariable long person) { faults.fail.clear();consumer.unblock(person); }
     @PostMapping("/mapper/{enabled}") public void mapper(@PathVariable boolean enabled) { faults.mapperBug=enabled; }
     @PostMapping("/canon") public void canon(@RequestBody Map<String,Object> body) {
@@ -28,5 +28,5 @@ public class FaultApi {
     }
     @PostMapping("/redis/lose-floor/{person}") public void floor(@PathVariable long person) { cache.loseFloor(person); }
     @PostMapping("/external/delay") public Object external(@RequestBody Map<String,Long> body) { return external.terminate(body.get("person"),Duration.ofMillis(body.get("delayMs"))); }
-    @PostMapping("/reset") public void reset() { gate.releaseAll();faults.reset(); }
+    @PostMapping("/reset") public void reset() { gate.releaseAll();consumer.resume();faults.reset(); }
 }

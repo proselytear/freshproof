@@ -19,6 +19,19 @@ public class ProjectionStore {
         List<String> rows = jdbc.queryForList("SELECT payload FROM projection.person_card WHERE person_id=?", String.class, id);
         return rows.isEmpty() ? null : json.read(rows.getFirst(), Card.class);
     }
+    /** Holds the committed projection stable while rebuilding a lost Redis floor. */
+    public Card withLockedCard(long id, long timeoutMs, java.util.function.Consumer<Card> action) {
+        if (timeoutMs <= 0) throw new IllegalStateException("projection recovery deadline");
+        var manager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource());
+        return new org.springframework.transaction.support.TransactionTemplate(manager).execute(t -> {
+            jdbc.execute("SET LOCAL statement_timeout = " + timeoutMs);
+            var rows = jdbc.queryForList("SELECT payload FROM projection.person_card WHERE person_id=? FOR SHARE", String.class, id);
+            if (rows.isEmpty()) return null;
+            Card current = json.read(rows.getFirst(), Card.class);
+            action.accept(current);
+            return current;
+        });
+    }
     public void apply(Card card, long seq) {
         jdbc.update("""
             INSERT INTO projection.person_card VALUES (?,?,?,?,?,?)
